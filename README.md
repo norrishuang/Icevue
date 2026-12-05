@@ -39,7 +39,10 @@ The first release provides:
 - File-backed catalog configuration with connection testing
 - Current and historical schemas
 - Partition specs and a filterable, paginated partition list
-- Snapshot history and summary statistics
+- Snapshot history and summary statistics, listed newest first, with an
+  operation dropdown (append, replace, overwrite, delete, and others) that
+  filters only the history list; the trend charts always show every
+  retained snapshot
 - Snapshot trend charts for total records and total data files, with
   hover, tap, and keyboard inspection. Totals come from retained snapshot
   summaries, including snapshots on branches and tags; record totals count

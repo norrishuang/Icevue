@@ -68,8 +68,18 @@ const fixtureTables = {
     snapshot(7500000000000003, 0, { records: "30", files: "3" }, { current: true }),
     snapshot(7500000000000004, null, { records: "40", files: "4" }),
   ],
+  // Newest first, as served by the API. Includes every common operation and a null one.
+  operations: [
+    snapshot(7600000000000006, 5 * HOUR, { records: "60", files: "6" }, { current: true }),
+    snapshot(7600000000000005, 4 * HOUR, { records: "50", files: "5" }, { operation: "delete" }),
+    snapshot(7600000000000004, 3 * HOUR, { records: "40", files: "4" }, { operation: null }),
+    snapshot(7600000000000003, 2 * HOUR, { records: "30", files: "3" }, { operation: "overwrite" }),
+    snapshot(7600000000000002, 1 * HOUR, { records: "20", files: "2" }, { operation: "replace" }),
+    snapshot(7600000000000001, 0, { records: "10", files: "1" }),
+  ],
   empty: [],
 };
+const operationSnapshots = fixtureTables.operations;
 
 function fixtureTable(name, snapshots) {
   return {
@@ -183,6 +193,108 @@ async function assertNoHorizontalOverflow(page, label) {
   assert(overflow.document <= 0 && overflow.view <= 0, `${label}: horizontal overflow ${JSON.stringify(overflow)}`);
 }
 
+async function operationFilterState(page) {
+  const select = page.getByLabel("Operation");
+  return {
+    value: await select.inputValue(),
+    options: await select.locator("option").allInnerTexts(),
+    count: await page.locator(".snapshot-toolbar .toolbar-title span").innerText(),
+    history: await page.locator(".snapshot__id code").allInnerTexts(),
+    operations: await page.locator(".snapshot__body header strong").allTextContents(),
+  };
+}
+
+async function selectOperation(page, label) {
+  await page.getByLabel("Operation").selectOption({ label });
+}
+
+async function verifyOperationFilter(page, { mobile, label }) {
+  const ids = (items) => items.map((item) => String(item.snapshot_id)).join();
+  await openFixture(page, "operations", { mobile });
+  let state = await operationFilterState(page);
+  assert(
+    state.options.join() === "All operations,Append,Replace,Overwrite,Delete,Unknown",
+    `${label}: operation options ${state.options}`,
+  );
+  assert(state.value === "__all__" && state.count === "6 snapshots", `${label}: default filter ${JSON.stringify(state)}`);
+  assert(state.history.join() === ids(operationSnapshots), `${label}: unfiltered history ${state.history}`);
+  const records = await chartState(page, "records");
+  const files = await chartState(page, "data files");
+  assert(records.points.length === 6 && files.points.length === 6, `${label}: operation chart points`);
+
+  await selectOperation(page, "Append");
+  state = await operationFilterState(page);
+  assert(state.count === "2 of 6 snapshots", `${label}: append count ${state.count}`);
+  assert(
+    state.history.join() === "7600000000000006,7600000000000001" && state.operations.every((op) => op === "append"),
+    `${label}: append history ${state.history}`,
+  );
+  const filteredRecords = await chartState(page, "records");
+  const filteredFiles = await chartState(page, "data files");
+  assert(
+    filteredRecords.path === records.path && filteredRecords.points.length === 6,
+    `${label}: records chart changed by filter`,
+  );
+  assert(
+    filteredFiles.path === files.path && filteredFiles.points.length === 6,
+    `${label}: files chart changed by filter`,
+  );
+  assert(/6 snapshots/.test(await page.getByRole("group", { name: /^Total records/ }).getAttribute("aria-label")),
+    `${label}: chart label filtered`);
+
+  for (const [option, id] of [
+    ["Replace", "7600000000000002"],
+    ["Overwrite", "7600000000000003"],
+    ["Delete", "7600000000000005"],
+    ["Unknown", "7600000000000004"],
+  ]) {
+    await selectOperation(page, option);
+    state = await operationFilterState(page);
+    assert(state.history.join() === id && state.count === "1 of 6 snapshots", `${label}: ${option} filter ${JSON.stringify(state)}`);
+  }
+  assert(state.operations.join() === "unknown", `${label}: null operation row ${state.operations}`);
+  assert((await page.getByText("No matching snapshots").count()) === 0, `${label}: empty-match shown with matches`);
+  await assertNoHorizontalOverflow(page, `${label} operation filter`);
+  if (mobile) {
+    const select = await page.getByLabel("Operation").boundingBox();
+    const viewport = page.viewportSize();
+    assert(select && select.x >= 0 && select.x + select.width <= viewport.width, `${label}: filter off screen`);
+  }
+
+  // Switching tables resets the filter to all operations.
+  await openFixture(page, "unordered", { mobile });
+  state = await operationFilterState(page);
+  assert(state.value === "__all__" && state.count === "7 snapshots", `${label}: filter not reset ${JSON.stringify(state)}`);
+  assert(state.options.join() === "All operations,Append,Overwrite,Delete", `${label}: derived options ${state.options}`);
+  await selectOperation(page, "Overwrite");
+  assert((await operationFilterState(page)).count === "1 of 7 snapshots", `${label}: overwrite count`);
+  await openFixture(page, "operations", { mobile });
+  state = await operationFilterState(page);
+  assert(state.value === "__all__" && state.history.length === 6, `${label}: filter not reset on return`);
+
+  // A refresh that removes the selected operation falls back to all operations.
+  await selectOperation(page, "Delete");
+  fixtureTables.operations = operationSnapshots.filter((item) => item.operation !== "delete");
+  try {
+    // Wait for the refetch itself; the old DOM is still present until React drops the table.
+    const reloaded = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === "/api/v1/table",
+    );
+    await page.getByTitle("Refresh table").click();
+    await reloaded;
+    await page.getByRole("heading", { name: "operations", exact: true }).waitFor();
+    await page.getByLabel("Operation").locator('option[value="delete"]').waitFor({ state: "detached" });
+    await page.locator(".snapshot").first().waitFor();
+    state = await operationFilterState(page);
+    assert(
+      state.value === "__all__" && state.count === "5 snapshots" && !state.options.includes("Delete"),
+      `${label}: refresh fallback ${JSON.stringify(state)}`,
+    );
+  } finally {
+    fixtureTables.operations = operationSnapshots;
+  }
+}
+
 async function verifySnapshotCharts(page, { mobile }) {
   const label = mobile ? "mobile" : "desktop";
 
@@ -214,7 +326,7 @@ async function verifySnapshotCharts(page, { mobile }) {
   assert(records.yLabels.includes("0") && records.yLabels.length >= 3, `${label}: y-axis ${records.yLabels}`);
   assert(records.xLabels.length >= 2 && records.xLabels.every(Boolean), `${label}: x-axis ${records.xLabels}`);
   assert(records.svgWidth <= records.plotWidth && records.cardOverflow <= 0, `${label}: chart overflows card`);
-  const note = await page.locator(".snapshot-trends__note").innerText();
+  const note = await page.locator(".snapshot-trends .snapshot-trends__note").innerText();
   assert(/branches/.test(note) && /delete files/.test(note), `${label}: semantics note missing`);
 
   if (mobile) {
@@ -281,7 +393,7 @@ async function verifySnapshotCharts(page, { mobile }) {
   await openFixture(page, "equal", { mobile });
   const equal = await chartState(page, "records");
   assert(equal.points.length === 3 && new Set(equal.points.map((p) => p.x)).size === 1, `${label}: equal timestamps`);
-  assert(/1 snapshot without a valid timestamp is not plotted/.test(await page.locator(".snapshot-trends__note").innerText()),
+  assert(/1 snapshot without a valid timestamp is not plotted/.test(await page.locator(".snapshot-trends .snapshot-trends__note").innerText()),
     `${label}: untimed note`);
   await page.getByRole("group", { name: /^Total records by snapshot time, 3 snapshots/ }).focus();
   const seen = [];
@@ -292,6 +404,8 @@ async function verifySnapshotCharts(page, { mobile }) {
   }
   assert(new Set(seen).size === 3, `${label}: equal timestamps not individually reachable ${seen}`);
   await assertNoHorizontalOverflow(page, `${label} equal`);
+
+  await verifyOperationFilter(page, { mobile, label });
 
   await openFixture(page, "empty", { mobile });
   await page.getByText("No snapshots", { exact: true }).waitFor();
@@ -352,7 +466,7 @@ try {
     await desktop.getByRole("button", { name: new RegExp(`^${tab}`) }).click();
     await desktop.getByText(content, { exact: false }).first().waitFor();
     if (tab === "Snapshots") {
-      const cards = await desktop.locator(".trend-card").count();
+      const cards = await desktop.locator(".snapshot-trends .trend-card").count();
       if (cards !== 2) throw new Error(`Expected 2 snapshot trend cards, found ${cards}`);
     }
   }

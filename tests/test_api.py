@@ -71,7 +71,10 @@ def test_table_detail_contains_rich_metadata() -> None:
     assert payload["format_version"] == 2
     assert payload["schemas"][-1]["current"] is True
     assert payload["partition_specs"][0]["fields"][0]["transform"] == "day"
-    assert payload["snapshots"][-1]["current"] is True
+    assert payload["snapshots"][0]["current"] is True
+    timestamps = [snapshot["timestamp_ms"] for snapshot in payload["snapshots"]]
+    assert timestamps == sorted(timestamps, reverse=True)
+    assert payload["current_snapshot_id"] == payload["snapshots"][0]["snapshot_id"]
     assert payload["snapshots"][1]["operation"] == "replace"
     assert payload["snapshots"][1]["summary"]["deleted-data-files"] == "57"
     assert payload["snapshots"][1]["summary"]["total-data-files"] == "599"
@@ -443,3 +446,81 @@ def test_s3tables_target_reads_managed_compaction(
 
     assert service._s3tables_target_mb("gamedb", "logs") == expected
     assert client.calls == [{"tableBucketARN": bucket, "namespace": "gamedb", "name": "logs"}]
+
+
+def _snapshot(snapshot_id: int, timestamp_ms: int, sequence: int | None) -> dict[str, Any]:
+    snapshot: dict[str, Any] = {
+        "snapshot-id": snapshot_id,
+        "timestamp-ms": timestamp_ms,
+        "manifest-list": f"s3://warehouse/db/logs/metadata/snap-{snapshot_id}.avro",
+        "summary": {"operation": "append"},
+        "schema-id": 0,
+        "sequence-number": sequence,
+    }
+    return snapshot
+
+
+def test_table_snapshots_are_sorted_newest_first_without_mutating_metadata() -> None:
+    from pyiceberg.io import load_file_io
+    from pyiceberg.table import Table
+    from pyiceberg.table.metadata import TableMetadataUtil
+
+    # Unordered metadata, two pairs of equal timestamps, and a null sequence number.
+    raw_snapshots = [
+        _snapshot(3, 2_000, 3),
+        _snapshot(1, 1_000, 1),
+        _snapshot(6, 3_000, None),
+        _snapshot(4, 2_000, 4),
+        _snapshot(5, 3_000, 5),
+        _snapshot(2, 1_500, 2),
+    ]
+    metadata = TableMetadataUtil.parse_obj(
+        {
+            "format-version": 2,
+            "table-uuid": "9c12d441-03fe-4693-9a96-a0705ddf69c1",
+            "location": "s3://warehouse/db/logs",
+            "last-sequence-number": 5,
+            "last-updated-ms": 3_000,
+            "last-column-id": 1,
+            "current-schema-id": 0,
+            "schemas": [
+                {
+                    "type": "struct",
+                    "schema-id": 0,
+                    "fields": [{"id": 1, "name": "id", "type": "long", "required": True}],
+                }
+            ],
+            "default-spec-id": 0,
+            "partition-specs": [{"spec-id": 0, "fields": []}],
+            "last-partition-id": 999,
+            "default-sort-order-id": 0,
+            "sort-orders": [{"order-id": 0, "fields": []}],
+            "current-snapshot-id": 5,
+            "snapshots": raw_snapshots,
+        }
+    )
+    original_order = [snapshot.snapshot_id for snapshot in metadata.snapshots]
+    table = Table(
+        identifier=("db", "logs"),
+        metadata=metadata,
+        metadata_location="s3://warehouse/db/logs/metadata/v1.metadata.json",
+        io=load_file_io(),
+        catalog=None,  # type: ignore[arg-type]
+    )
+
+    class SingleTableCatalog:
+        def load_table(self, identifier: tuple[str, ...]) -> Table:
+            assert identifier == ("db", "logs")
+            return table
+
+    service = object.__new__(IcebergCatalogService)
+    service.catalog = SingleTableCatalog()  # type: ignore[assignment]
+
+    detail = service.table("db", "logs")
+
+    assert [snapshot.snapshot_id for snapshot in detail.snapshots] == [5, 6, 4, 3, 2, 1]
+    assert detail.snapshots[1].sequence_number is None
+    assert [snapshot.current for snapshot in detail.snapshots] == [
+        True, False, False, False, False, False
+    ]
+    assert [snapshot.snapshot_id for snapshot in metadata.snapshots] == original_order

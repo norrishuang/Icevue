@@ -1,6 +1,7 @@
-import { Camera, GitCommitHorizontal } from "lucide-react";
+import { useId, useMemo, useState } from "react";
+import { Camera, Filter, GitCommitHorizontal } from "lucide-react";
 import { formatBytes, formatDate, formatNumber } from "../format";
-import type { TableDetail } from "../types";
+import type { SnapshotInfo, TableDetail } from "../types";
 import { EmptyState } from "./Common";
 import { FileSizeChart } from "./FileSizeChart";
 import { SnapshotTrends } from "./SnapshotTrends";
@@ -16,7 +17,54 @@ function rewriteFiles(
   return `${input} → ${output}`;
 }
 
+const ALL_OPERATIONS = "__all__";
+const UNKNOWN_OPERATION = "__unknown__";
+// Common Iceberg operations are listed first; any other values follow alphabetically.
+const KNOWN_OPERATIONS = ["append", "replace", "overwrite", "delete"];
+
+function operationValue(snapshot: SnapshotInfo): string {
+  return snapshot.operation || UNKNOWN_OPERATION;
+}
+
+function operationLabel(value: string): string {
+  if (value === UNKNOWN_OPERATION) return "Unknown";
+  return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
+function plural(count: number): string {
+  return count === 1 ? "snapshot" : "snapshots";
+}
+
+function operationOptions(snapshots: SnapshotInfo[]): string[] {
+  const values = [...new Set(snapshots.map(operationValue))];
+  const rank = (value: string) => {
+    if (value === UNKNOWN_OPERATION) return KNOWN_OPERATIONS.length + 1;
+    const index = KNOWN_OPERATIONS.indexOf(value);
+    return index === -1 ? KNOWN_OPERATIONS.length : index;
+  };
+  return values.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+}
+
 export function SnapshotsTab({ catalogId, table }: { catalogId: string; table: TableDetail }) {
+  const filterId = useId();
+  // The filter is scoped to one catalog table, so switching tables starts from all operations.
+  const scope = `${catalogId}\u0000${table.identifier}`;
+  const [filter, setFilter] = useState({ scope, operation: ALL_OPERATIONS });
+  const options = useMemo(() => operationOptions(table.snapshots), [table.snapshots]);
+  const operation =
+    filter.scope === scope && options.includes(filter.operation) ? filter.operation : ALL_OPERATIONS;
+  if (operation !== filter.operation || filter.scope !== scope) {
+    // Fall back to all operations when the table changes or a refresh removes the selection.
+    setFilter({ scope, operation });
+  }
+  const visible = useMemo(
+    () =>
+      operation === ALL_OPERATIONS
+        ? table.snapshots
+        : table.snapshots.filter((snapshot) => operationValue(snapshot) === operation),
+    [operation, table.snapshots],
+  );
+
   if (!table.snapshots.length) {
     return (
       <EmptyState
@@ -31,8 +79,41 @@ export function SnapshotsTab({ catalogId, table }: { catalogId: string; table: T
     <div className="tab-content snapshot-list">
       <SnapshotTrends snapshots={table.snapshots} />
       <FileSizeChart catalogId={catalogId} table={table} />
+      <div className="table-toolbar snapshot-toolbar">
+        <div className="toolbar-title">
+          <Filter size={17} />
+          <strong>Snapshot history</strong>
+          <span id={`${filterId}-count`} aria-live="polite">
+            {visible.length === table.snapshots.length
+              ? `${formatNumber(table.snapshots.length)} ${plural(table.snapshots.length)}`
+              : `${formatNumber(visible.length)} of ${formatNumber(table.snapshots.length)} ${plural(table.snapshots.length)}`}
+          </span>
+        </div>
+        <label className="select-control" htmlFor={filterId}>
+          <span>Operation</span>
+          <select
+            id={filterId}
+            value={operation}
+            aria-describedby={`${filterId}-count`}
+            onChange={(event) => setFilter({ scope, operation: event.target.value })}
+          >
+            <option value={ALL_OPERATIONS}>All operations</option>
+            {options.map((value) => (
+              <option key={value} value={value}>
+                {operationLabel(value)}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {!visible.length && (
+        <EmptyState
+          title="No matching snapshots"
+          detail={`No snapshots match the ${operationLabel(operation)} operation.`}
+        />
+      )}
       <div className="snapshot-history">
-        {table.snapshots.map((snapshot) => (
+        {visible.map((snapshot) => (
           <article
             className={[
               "snapshot",

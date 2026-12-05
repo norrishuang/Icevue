@@ -76,6 +76,26 @@ def _json_value(value: Any) -> Any:
     return value
 
 
+def _newest_first(snapshots: Any) -> list[Any]:
+    """Return a new list ordered by timestamp, then sequence number, newest first.
+
+    Iceberg does not guarantee the order of ``metadata.snapshots``. Missing values
+    sort last; full ties keep their metadata order. The input is never mutated.
+    """
+
+    def key(snapshot: Any) -> tuple[bool, int, bool, int]:
+        timestamp = getattr(snapshot, "timestamp_ms", None)
+        sequence = getattr(snapshot, "sequence_number", None)
+        return (
+            timestamp is not None,
+            timestamp or 0,
+            sequence is not None,
+            sequence or 0,
+        )
+
+    return sorted(snapshots, key=key, reverse=True)
+
+
 def _model_dict(value: Any) -> dict[str, Any]:
     if hasattr(value, "model_dump"):
         return value.model_dump(by_alias=True, exclude_none=True)
@@ -330,7 +350,7 @@ class IcebergCatalogService:
         ]
 
         snapshots = []
-        for snapshot in reversed(metadata.snapshots):
+        for snapshot in _newest_first(metadata.snapshots):
             summary = snapshot.summary
             summary_dict = {}
             if summary is not None:

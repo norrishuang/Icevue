@@ -1071,6 +1071,14 @@ code,
   max-width: 1060px;
 }
 
+.snapshot-toolbar {
+  margin: 4px 0 8px;
+}
+
+.snapshot-toolbar .select-control select {
+  min-width: 170px;
+}
+
 .snapshot {
   display: grid;
   grid-template-columns: 42px minmax(0, 1fr);
@@ -2119,6 +2127,15 @@ code,
   .compact-search--wide {
     width: auto;
     min-width: 140px;
+    flex: 1;
+  }
+
+  .snapshot-toolbar .select-control {
+    flex: 1;
+  }
+
+  .snapshot-toolbar .select-control select {
+    min-width: 0;
     flex: 1;
   }
 

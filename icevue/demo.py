@@ -158,7 +158,8 @@ class DemoCatalogService:
                 },
                 current=index == 2,
             )
-            for index in range(3)
+            # Newest first, matching IcebergCatalogService.table.
+            for index in reversed(range(3))
         ]
         return TableDetail(
             namespace=namespace,
@@ -172,7 +173,7 @@ class DemoCatalogService:
             ),
             last_updated_ms=now_ms,
             last_updated=_iso(now_ms),
-            current_snapshot_id=snapshots[-1].snapshot_id,
+            current_snapshot_id=snapshots[0].snapshot_id,
             current_schema_id=2,
             default_spec_id=1 if partition_fields else 0,
             default_sort_order_id=1,
@@ -213,8 +214,8 @@ class DemoCatalogService:
                 "write.target-file-size-bytes": "536870912",
             },
             refs={
-                "main": {"snapshot-id": snapshots[-1].snapshot_id, "type": "branch"},
-                "release-2026-07": {"snapshot-id": snapshots[0].snapshot_id, "type": "tag"},
+                "main": {"snapshot-id": snapshots[0].snapshot_id, "type": "branch"},
+                "release-2026-07": {"snapshot-id": snapshots[-1].snapshot_id, "type": "tag"},
             },
         )
 
@@ -247,7 +248,7 @@ class DemoCatalogService:
         """Deterministic, production-shaped mix: mostly compacted files plus a small-file tail."""
         detail = self.table(namespace, name)
         rng = random.Random(f"{namespace}.{name}")
-        count = int(detail.snapshots[-1].summary["total-data-files"])
+        count = int(detail.snapshots[0].summary["total-data-files"])
         files = []
         for index in range(count):
             if index % 9 == 0:  # Recent streaming appends that have not been compacted yet.
