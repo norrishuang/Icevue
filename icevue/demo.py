@@ -5,7 +5,8 @@ from __future__ import annotations
 import random
 from datetime import UTC, datetime
 
-from icevue.file_sizes import MIB, build_distribution, resolve_target_file_size
+from icevue.errors import SmallFilesNotFoundError, SnapshotChangesNotFoundError, TableNotFoundError
+from icevue.file_sizes import MIB, resolve_target_file_size
 from icevue.models import (
     CatalogStatus,
     CatalogTree,
@@ -16,12 +17,19 @@ from icevue.models import (
     PartitionSpec,
     SchemaField,
     SchemaVersion,
+    SmallFileSort,
+    SmallFilesPage,
+    SnapshotChangesPage,
+    SnapshotFileChange,
     SnapshotInfo,
+    SnapshotLogEntry,
     SortField,
     SortOrder,
     TableDetail,
     TableRef,
 )
+from icevue.small_files import DataFileSize, FileSizeIndex
+from icevue.snapshot_changes import SnapshotChanges
 
 
 def _iso(timestamp_ms: int) -> str:
@@ -164,8 +172,8 @@ class DemoCatalogService:
             if is_events
             else []
         )
-        added_data_files = (24, 8, 26)
-        added_records = (1_420_000, 84_392_821, 1_588_000)
+        added_data_files = (648, 8, 26)
+        added_records = (84_392_821, 84_392_821, 1_588_000)
         total_data_files = (648, 599, 625)
         total_records = (84_392_821, 84_392_821, 85_980_821)
         total_file_sizes = (14_683_920_144, 14_120_640_000, 14_339_060_000)
@@ -174,6 +182,7 @@ class DemoCatalogService:
                 snapshot_id=913740415582630 + index,
                 parent_snapshot_id=913740415582629 + index if index else None,
                 sequence_number=122 + index,
+                schema_id=1 if index == 0 else 2,
                 timestamp_ms=now_ms - (2 - index) * 86_400_000,
                 timestamp=_iso(now_ms - (2 - index) * 86_400_000),
                 operation="append" if index != 1 else "replace",
@@ -244,6 +253,24 @@ class DemoCatalogService:
                 )
             ],
             snapshots=snapshots,
+            snapshot_log=[
+                SnapshotLogEntry(
+                    snapshot_id=snapshots[2].snapshot_id_text,
+                    timestamp_ms=snapshots[2].timestamp_ms,
+                ),
+                SnapshotLogEntry(
+                    snapshot_id=snapshots[1].snapshot_id_text,
+                    timestamp_ms=snapshots[1].timestamp_ms,
+                ),
+                SnapshotLogEntry(
+                    snapshot_id=snapshots[2].snapshot_id_text,
+                    timestamp_ms=snapshots[1].timestamp_ms + 6 * 3_600_000,
+                ),
+                SnapshotLogEntry(
+                    snapshot_id=snapshots[0].snapshot_id_text,
+                    timestamp_ms=snapshots[0].timestamp_ms,
+                ),
+            ],
             properties={
                 "commit.retry.num-retries": "4",
                 "history.expire.max-snapshot-age-ms": "432000000",
@@ -254,9 +281,52 @@ class DemoCatalogService:
                 "write.target-file-size-bytes": "536870912",
             },
             refs={
-                "main": {"snapshot-id": snapshots[0].snapshot_id, "type": "branch"},
-                "release-2026-07": {"snapshot-id": snapshots[-1].snapshot_id, "type": "tag"},
+                ref: {
+                    "snapshot-id": snapshot.snapshot_id,
+                    "snapshot_id_text": snapshot.snapshot_id_text,
+                    "type": kind,
+                }
+                for ref, snapshot, kind in (
+                    ("main", snapshots[0], "branch"),
+                    ("staging", snapshots[1], "branch"),
+                    ("release-2026-07", snapshots[-1], "tag"),
+                )
             },
+        )
+
+    def snapshot_changes(
+        self, namespace: str, name: str, snapshot_id: int,
+        page: int, page_size: int, partition: int | None,
+    ) -> SnapshotChangesPage:
+        if TableRef(namespace=namespace, name=name) not in TABLES:
+            raise TableNotFoundError(f"Table {namespace}.{name} was not found")
+        table = self.table(namespace, name)
+        snapshot = next((item for item in table.snapshots if item.snapshot_id == snapshot_id), None)
+        if snapshot is None:
+            raise SnapshotChangesNotFoundError(f"Snapshot {snapshot_id} is no longer retained")
+
+        spec_id = table.default_spec_id
+        first_snapshot = table.snapshots[-1].snapshot_id
+        changes = []
+        for change, source_id, count in (
+            ("added", snapshot_id, int(snapshot.summary["added-data-files"])),
+            ("removed", first_snapshot, int(snapshot.summary.get("deleted-data-files", "0"))),
+        ):
+            for index in range(count):
+                event_type = ("checkout", "purchase")[index % 2]
+                values = (
+                    (("event_date", "2026-07-29"), ("event_type", event_type)) if spec_id else ()
+                )
+                file = SnapshotFileChange(
+                    path=f"{table.location}/data/{source_id}-{index:04d}.parquet",
+                    change=change,
+                    content="data",
+                    size_bytes=(85 if source_id == first_snapshot + 1 else 22) * MIB,
+                    record_count=130_000,
+                )
+                changes.append(((spec_id, values), file))
+        return SnapshotChanges(snapshot_id, snapshot.parent_snapshot_id, changes).page(
+            page, page_size, partition
         )
 
     def partitions(
@@ -285,23 +355,44 @@ class DemoCatalogService:
         )
 
     def file_sizes(self, namespace: str, name: str) -> FileSizeDistribution:
-        """Deterministic, production-shaped mix: mostly compacted files plus a small-file tail."""
         detail = self.table(namespace, name)
+        target, source = resolve_target_file_size(detail.properties)
+        return self._file_size_index(detail, detail.snapshots[0]).distribution(target, source)
+
+    def small_files(
+        self, namespace: str, name: str, snapshot_id: int, threshold: int, sort: SmallFileSort,
+        page: int, page_size: int, partition: int | None,
+    ) -> SmallFilesPage:
+        if TableRef(namespace=namespace, name=name) not in TABLES:
+            raise TableNotFoundError(f"Table {namespace}.{name} was not found")
+        detail = self.table(namespace, name)
+        snapshot = next(
+            (item for item in detail.snapshots if item.snapshot_id == snapshot_id), None
+        )
+        if snapshot is None:
+            raise SmallFilesNotFoundError(f"Snapshot {snapshot_id} is no longer retained")
+        index = self._file_size_index(detail, snapshot)
+        return index.page(threshold, sort, page, page_size, partition)
+
+    def _file_size_index(self, detail: TableDetail, snapshot: SnapshotInfo) -> FileSizeIndex:
+        """Give streaming and compacted partitions distinct file size distributions."""
+        namespace, name = detail.namespace, detail.name
         rng = random.Random(f"{namespace}.{name}")
-        count = int(detail.snapshots[0].summary["total-data-files"])
+        count = int(snapshot.summary["total-data-files"])
+        spec_id = detail.default_spec_id
         files = []
         for index in range(count):
-            if index % 9 == 0:  # Recent streaming appends that have not been compacted yet.
+            group = PARTITIONS[index % len(PARTITIONS)]
+            event_date = group["event_date"]
+            event_type = group["event_type"]
+            values = (("event_date", event_date), ("event_type", event_type)) if spec_id else ()
+            recent_checkout = event_date >= "2026-07-27" and event_type == "checkout"
+            streaming = (index + index // len(PARTITIONS)) % 9 == 0
+            if recent_checkout or streaming:
                 size = int(rng.uniform(0.2, 12) * MIB)
             else:
-                size = int(min(900, max(16, rng.lognormvariate(3.1, 0.35))) * MIB)
-            files.append((size, size // 170))
-        target, target_source = resolve_target_file_size(detail.properties)
-        return build_distribution(
-            files,
-            snapshot_id=detail.current_snapshot_id,
-            target_bytes=target,
-            target_source=target_source,
-            delete_file_count=3 if name in {"events", "order_events"} else 0,
-            delete_file_bytes=3 * 48_000 if name in {"events", "order_events"} else 0,
-        )
+                size = int(min(900, max(32, rng.lognormvariate(5.0, 0.55))) * MIB)
+            path = f"{detail.location}/data/{snapshot.snapshot_id}-{index:04d}.parquet"
+            files.append(((spec_id, values), DataFileSize(path, size, size // 170)))
+        delete_count = 3 if spec_id else 0
+        return FileSizeIndex(snapshot.snapshot_id, [(files, delete_count, delete_count * 48_000)])

@@ -50,6 +50,20 @@ The first release provides:
   summaries, including snapshots on branches and tags; record totals count
   rows in data files and may include rows removed by delete files. Missing
   or invalid totals are shown as gaps rather than zero.
+- On-demand snapshot file comparison for Iceberg v1 and v2. Open a snapshot
+  to see affected partitions, changes to data and delete files, and the
+  paginated file list for each partition. Comparisons use the retained parent
+  snapshot, or an empty table for a snapshot with no parent.
+- Small-file diagnostics from the current snapshot's file size histogram.
+  Set a size threshold, rank affected partitions by small-file count, share,
+  or total data size, and inspect the matching files in each partition.
+- A table change timeline for snapshot creation and changes to the current
+  snapshot, including returns to earlier snapshots. Open snapshots from
+  branch or tag pointers, and follow their Schema links to view or compare
+  the versions recorded at snapshot creation.
+- A Compare view for tables in two configured Catalogs. It shows differences
+  in their current schemas, default partition specs and sort orders, Iceberg
+  format versions, and stored table properties.
 - Sort orders, branches, tags, and table properties
 - A read-only FastAPI backend with OpenAPI documentation
 - A built-in demo catalog for evaluation

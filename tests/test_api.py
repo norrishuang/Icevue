@@ -76,6 +76,7 @@ def test_table_detail_contains_rich_metadata() -> None:
     timestamps = [snapshot["timestamp_ms"] for snapshot in payload["snapshots"]]
     assert timestamps == sorted(timestamps, reverse=True)
     assert payload["current_snapshot_id"] == payload["snapshots"][0]["snapshot_id"]
+    assert payload["snapshots"][0]["snapshot_id_text"] == str(payload["current_snapshot_id"])
     assert payload["snapshots"][1]["operation"] == "replace"
     assert payload["snapshots"][1]["summary"]["deleted-data-files"] == "57"
     assert payload["snapshots"][1]["summary"]["total-data-files"] == "599"
@@ -84,6 +85,29 @@ def test_table_detail_contains_rich_metadata() -> None:
         == payload["snapshots"][1]["summary"]["deleted-records"]
     )
     assert payload["properties"]["write.parquet.compression-codec"] == "zstd"
+
+
+def test_demo_snapshot_changes_pages_partitions_and_files() -> None:
+    params = {"namespace": "analytics", "name": "events", "snapshot_id": "913740415582631"}
+    response = request("/api/v1/snapshot-changes", params)
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["parent_snapshot_id"] == "913740415582630"
+    assert payload["partition_count"] == 2
+    assert payload["added"]["data_files"] == 8
+    assert payload["removed"]["data_files"] == 57
+
+    files = request("/api/v1/snapshot-changes", {**params, "partition": 0, "page": 2})
+    assert files.status_code == 200
+    file_page = files.json()
+    assert file_page["partition"] == payload["partitions"][0]
+    assert file_page["total"] == 33
+    assert len(file_page["files"]) == 8
+    assert all(item["change"] == "removed" for item in file_page["files"])
+
+    missing = request("/api/v1/snapshot-changes", {**params, "snapshot_id": "9223372036854775807"})
+    assert missing.status_code == 404
+    assert "9223372036854775807" in missing.json()["detail"]
 
 
 def test_schema_field_preserves_ids_of_nested_collection_fields() -> None:
@@ -147,6 +171,34 @@ def test_file_size_distribution_buckets_current_data_files() -> None:
     assert payload["buckets"][0]["lower_bytes"] == 0
     assert payload["buckets"][-1]["upper_bytes"] is None
     assert payload["min_bytes"] <= payload["median_bytes"] <= payload["max_bytes"]
+
+
+def test_small_file_diagnostics_match_histogram_and_validate_requests() -> None:
+    table = {"namespace": "analytics", "name": "events"}
+    histogram = request("/api/v1/file-sizes", table).json()
+    params = {**table, "snapshot_id": histogram["snapshot_id_text"], "page_size": 100}
+    response = request("/api/v1/small-files", params)
+    assert response.status_code == 200
+    ranking = response.json()
+    threshold = ranking["threshold_bytes"]
+    assert threshold == 32 * 1024**2
+    assert sum(item["small_file_count"] for item in ranking["partitions"]) == sum(
+        bucket["file_count"] for bucket in histogram["buckets"]
+        if bucket["upper_bytes"] is not None and bucket["upper_bytes"] <= threshold
+    )
+
+    top = ranking["partitions"][0]
+    files = request("/api/v1/small-files", {**params, "partition": top["index"]}).json()
+    sizes = [file["size_bytes"] for file in files["files"]]
+    assert files["partition"] == top
+    assert len(sizes) == top["small_file_count"]
+    assert sizes == sorted(sizes) and max(sizes) < threshold
+
+    invalid_sort = request("/api/v1/small-files", {**params, "sort": "other"})
+    assert invalid_sort.status_code == 422
+    missing = request("/api/v1/small-files", {**params, "snapshot_id": "9223372036854775807"})
+    assert missing.status_code == 404
+    assert "9223372036854775807" in missing.json()["detail"]
 
 
 def test_build_distribution_bucket_edges_and_median() -> None:
@@ -494,13 +546,22 @@ def test_table_snapshots_are_sorted_newest_first_without_mutating_metadata() -> 
     from pyiceberg.table.metadata import TableMetadataUtil
 
     # Unordered metadata, two pairs of equal timestamps, and a null sequence number.
+    exact_id = 9223372036854775805
     raw_snapshots = [
         _snapshot(3, 2_000, 3),
         _snapshot(1, 1_000, 1),
         _snapshot(6, 3_000, None),
         _snapshot(4, 2_000, 4),
         _snapshot(5, 3_000, 5),
-        _snapshot(2, 1_500, 2),
+        _snapshot(exact_id, 1_500, 2),
+    ]
+    raw_snapshots[2].pop("schema-id")
+    raw_snapshots[-1]["parent-snapshot-id"] = 1
+    raw_log = [
+        {"snapshot-id": 1, "timestamp-ms": 1_000},
+        {"snapshot-id": exact_id, "timestamp-ms": 1_500},
+        {"snapshot-id": 1, "timestamp-ms": 1_500},
+        {"snapshot-id": 5, "timestamp-ms": 3_000},
     ]
     metadata = TableMetadataUtil.parse_obj(
         {
@@ -525,6 +586,9 @@ def test_table_snapshots_are_sorted_newest_first_without_mutating_metadata() -> 
             "sort-orders": [{"order-id": 0, "fields": []}],
             "current-snapshot-id": 5,
             "snapshots": raw_snapshots,
+            "snapshot-log": raw_log,
+            "refs": {"main": {"snapshot-id": 5, "type": "branch"},
+                     "large-id": {"snapshot-id": exact_id, "type": "tag"}},
         }
     )
     original_order = [snapshot.snapshot_id for snapshot in metadata.snapshots]
@@ -546,9 +610,16 @@ def test_table_snapshots_are_sorted_newest_first_without_mutating_metadata() -> 
 
     detail = service.table("db", "logs")
 
-    assert [snapshot.snapshot_id for snapshot in detail.snapshots] == [5, 6, 4, 3, 2, 1]
+    assert [snapshot.snapshot_id for snapshot in detail.snapshots] == [5, 6, 4, 3, exact_id, 1]
     assert detail.snapshots[1].sequence_number is None
+    assert detail.snapshots[1].schema_id is None
+    assert detail.snapshots[4].schema_id == 0
+    assert detail.snapshots[4].parent_snapshot_id_text == "1"
     assert [snapshot.current for snapshot in detail.snapshots] == [
         True, False, False, False, False, False
     ]
     assert [snapshot.snapshot_id for snapshot in metadata.snapshots] == original_order
+    assert [entry.snapshot_id for entry in detail.snapshot_log] == ["1", str(exact_id), "1", "5"]
+    assert [entry.timestamp_ms for entry in detail.snapshot_log] == [1000, 1500, 1500, 3000]
+    assert detail.refs["large-id"]["snapshot-id"] == exact_id
+    assert detail.refs["large-id"]["snapshot_id_text"] == str(exact_id)

@@ -4,19 +4,22 @@ import {
   Clock3,
   DatabaseZap,
   FileArchive,
-  GitBranch,
   KeyRound,
   MapPin,
 } from "lucide-react";
 import type { TableDetail } from "../types";
 import { formatBytes, formatCompact, formatDate, formatNumber } from "../format";
 import { CopyValue, EmptyState } from "./Common";
+import { SnapshotReferences } from "./SnapshotReferences";
 
 function latestSummary(table: TableDetail): Record<string, string> {
   return table.snapshots.find((snapshot) => snapshot.current)?.summary ?? {};
 }
 
-export function OverviewTab({ table }: { table: TableDetail }) {
+export function OverviewTab({ table, onOpenSnapshot }: {
+  table: TableDetail;
+  onOpenSnapshot: (id: string) => void;
+}) {
   const summary = latestSummary(table);
   const currentSpec = table.partition_specs.find((spec) => spec.current);
   const currentSort = table.sort_orders.find((order) => order.current);
@@ -139,29 +142,7 @@ export function OverviewTab({ table }: { table: TableDetail }) {
           )}
         </section>
 
-        <section className="panel overview-grid__wide">
-          <header className="panel__header">
-            <div>
-              <h2>References</h2>
-              <p>Branches and tags retained by the table</p>
-            </div>
-            <GitBranch size={18} />
-          </header>
-          {Object.keys(table.refs).length ? (
-            <div className="refs-table">
-              {Object.entries(table.refs).map(([name, ref]) => (
-                <div className="refs-row" key={name}>
-                  <span className="ref-icon"><GitBranch size={14} /></span>
-                  <strong>{name}</strong>
-                  <span className="type-badge">{String(ref.type ?? "ref")}</span>
-                  <code>{String(ref["snapshot-id"] ?? ref.snapshot_id ?? "—")}</code>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <EmptyState title="No named references" detail="Only the current snapshot is available." />
-          )}
-        </section>
+        <SnapshotReferences table={table} onOpenSnapshot={onOpenSnapshot} />
       </div>
     </div>
   );

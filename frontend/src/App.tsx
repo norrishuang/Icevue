@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Braces,
   Camera,
   CircleGauge,
+  GitCompareArrows,
+  History,
   Layers3,
   Menu,
   PanelLeftOpen,
@@ -16,15 +18,18 @@ import { CatalogManager } from "./components/CatalogManager";
 import { CatalogSidebar } from "./components/CatalogSidebar";
 import { BrandMark } from "./components/BrandMark";
 import { ErrorState, LoadingState } from "./components/Common";
+import { CompareTab } from "./components/CompareTab";
 import { OverviewTab } from "./components/OverviewTab";
 import { PartitionsTab } from "./components/PartitionsTab";
 import { PropertiesTab } from "./components/PropertiesTab";
 import { SchemaTab } from "./components/SchemaTab";
 import { SnapshotsTab } from "./components/SnapshotsTab";
+import { TimelineTab } from "./components/TimelineTab";
 import { formatDate } from "./format";
 import type {
   CatalogCollection,
   CatalogTree,
+  SchemaVersionPair,
   TabId,
   TableDetail,
   TableRef,
@@ -35,8 +40,17 @@ const tabs = [
   { id: "schema" as const, label: "Schema", icon: Braces },
   { id: "partitions" as const, label: "Partitions", icon: Layers3 },
   { id: "snapshots" as const, label: "Snapshots", icon: Camera },
+  { id: "timeline" as const, label: "Timeline", icon: History },
   { id: "properties" as const, label: "Properties", icon: SlidersHorizontal },
+  { id: "compare" as const, label: "Compare", icon: GitCompareArrows },
 ];
+
+interface TableView {
+  id: TabId;
+  snapshotId?: string;
+  schemaId?: number;
+  comparison?: SchemaVersionPair;
+}
 
 function firstTable(catalog: CatalogTree): TableRef | null {
   for (const namespace of catalog.namespaces) {
@@ -51,7 +65,9 @@ export default function App() {
   const [catalog, setCatalog] = useState<CatalogTree | null>(null);
   const [selected, setSelected] = useState<TableRef | null>(null);
   const [table, setTable] = useState<TableDetail | null>(null);
-  const [activeTab, setActiveTab] = useState<TabId>("overview");
+  const [view, setView] = useState<TableView>({ id: "overview" });
+  const activeTab = view.id;
+  const viewRef = useRef<HTMLElement>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
   const [catalogListError, setCatalogListError] = useState("");
@@ -69,7 +85,7 @@ export default function App() {
     setTable(null);
     setCatalogError("");
     setTableError("");
-    setActiveTab("overview");
+    setView({ id: "overview" });
   }, []);
 
   const syncCatalogs = useCallback(
@@ -147,6 +163,21 @@ export default function App() {
     [table],
   );
 
+  useEffect(() => {
+    viewRef.current?.scrollTo({ top: 0, left: 0 });
+    if (view.snapshotId !== undefined || view.schemaId !== undefined) {
+      viewRef.current?.focus({ preventScroll: true });
+    }
+  }, [view]);
+
+  function openSnapshot(snapshotId: string) {
+    setView({ id: "snapshots", snapshotId });
+  }
+
+  function openSchema(schemaId: number) {
+    setView({ id: "schema", schemaId });
+  }
+
   if (!catalogs && !catalogListError) {
     return (
       <main className="boot-screen">
@@ -219,7 +250,7 @@ export default function App() {
         onManageCatalogs={() => setManagerOpen(true)}
         onSelect={(next) => {
           setSelected(next);
-          setActiveTab("overview");
+          setView({ id: "overview" });
         }}
       />
       <main className="workspace">
@@ -301,7 +332,8 @@ export default function App() {
                   <button
                     key={tab.id}
                     className={activeTab === tab.id ? "tab--active" : ""}
-                    onClick={() => setActiveTab(tab.id)}
+                    aria-current={activeTab === tab.id ? "page" : undefined}
+                    onClick={() => setView({ id: tab.id })}
                   >
                     <Icon size={15} />
                     {tab.label}
@@ -311,9 +343,16 @@ export default function App() {
               })}
             </nav>
 
-            <section className="view">
-              {activeTab === "overview" && <OverviewTab table={table} />}
-              {activeTab === "schema" && <SchemaTab table={table} />}
+            <section className="view" ref={viewRef} tabIndex={-1}>
+              {activeTab === "overview" && <OverviewTab table={table} onOpenSnapshot={openSnapshot} />}
+              {activeTab === "schema" && (
+                <SchemaTab
+                  key={JSON.stringify([view.schemaId, view.comparison])}
+                  table={table}
+                  initialSchemaId={view.schemaId}
+                  initialComparison={view.comparison}
+                />
+              )}
               {activeTab === "partitions" && (
                 <PartitionsTab
                   catalogId={activeCatalogId}
@@ -322,9 +361,32 @@ export default function App() {
                 />
               )}
               {activeTab === "snapshots" && (
-                <SnapshotsTab catalogId={activeCatalogId} table={table} />
+                <SnapshotsTab
+                  catalogId={activeCatalogId}
+                  table={table}
+                  focusedId={view.snapshotId}
+                  onShowHistory={() => setView({ id: "snapshots" })}
+                  onOpenSchema={openSchema}
+                />
+              )}
+              {activeTab === "timeline" && (
+                <TimelineTab
+                  table={table}
+                  onOpenSnapshot={openSnapshot}
+                  onOpenSchema={openSchema}
+                  onCompareSchemas={(comparison) => setView({ id: "schema", schemaId: comparison.toId, comparison })}
+                />
               )}
               {activeTab === "properties" && <PropertiesTab table={table} />}
+              {activeTab === "compare" && (
+                <CompareTab
+                  key={JSON.stringify([activeCatalogId, table.namespace, table.name])}
+                  source={table}
+                  sourceCatalog={catalog.catalog.name}
+                  sourceCatalogId={activeCatalogId}
+                  catalogs={catalogs.catalogs}
+                />
+              )}
             </section>
           </>
         )}

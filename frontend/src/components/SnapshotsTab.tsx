@@ -1,9 +1,11 @@
 import { useId, useMemo, useState } from "react";
 import { Camera, Filter, GitCommitHorizontal } from "lucide-react";
 import { formatBytes, formatDate, formatNumber } from "../format";
+import { snapshotId } from "../snapshots";
 import type { SnapshotInfo, TableDetail } from "../types";
 import { EmptyState } from "./Common";
 import { FileSizeChart } from "./FileSizeChart";
+import { SnapshotChanges } from "./SnapshotChanges";
 import { SnapshotTrends } from "./SnapshotTrends";
 
 function rewriteFiles(
@@ -45,11 +47,18 @@ function operationOptions(snapshots: SnapshotInfo[]): string[] {
   return values.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
 }
 
-export function SnapshotsTab({ catalogId, table }: { catalogId: string; table: TableDetail }) {
+export function SnapshotsTab({ catalogId, table, focusedId, onShowHistory, onOpenSchema }: {
+  catalogId: string;
+  table: TableDetail;
+  focusedId?: string;
+  onShowHistory: () => void;
+  onOpenSchema: (id: number) => void;
+}) {
   const filterId = useId();
   // The filter is scoped to one catalog table, so switching tables starts from all operations.
   const scope = `${catalogId}\u0000${table.identifier}`;
   const [filter, setFilter] = useState({ scope, operation: ALL_OPERATIONS });
+  const [expanded, setExpanded] = useState<{ scope: string; snapshotId: string } | null>(null);
   const options = useMemo(() => operationOptions(table.snapshots), [table.snapshots]);
   const operation =
     filter.scope === scope && options.includes(filter.operation) ? filter.operation : ALL_OPERATIONS;
@@ -58,14 +67,15 @@ export function SnapshotsTab({ catalogId, table }: { catalogId: string; table: T
     setFilter({ scope, operation });
   }
   const visible = useMemo(
-    () =>
-      operation === ALL_OPERATIONS
+    () => focusedId !== undefined
+      ? table.snapshots.filter((snapshot) => snapshotId(snapshot) === focusedId)
+      : operation === ALL_OPERATIONS
         ? table.snapshots
         : table.snapshots.filter((snapshot) => operationValue(snapshot) === operation),
-    [operation, table.snapshots],
+    [focusedId, operation, table.snapshots],
   );
 
-  if (!table.snapshots.length) {
+  if (!table.snapshots.length && focusedId === undefined) {
     return (
       <EmptyState
         icon={<Camera size={25} />}
@@ -77,19 +87,25 @@ export function SnapshotsTab({ catalogId, table }: { catalogId: string; table: T
 
   return (
     <div className="tab-content snapshot-list">
-      <SnapshotTrends snapshots={table.snapshots} />
-      <FileSizeChart catalogId={catalogId} table={table} />
+      {focusedId === undefined && (
+        <>
+          <SnapshotTrends snapshots={table.snapshots} />
+          <FileSizeChart catalogId={catalogId} table={table} />
+        </>
+      )}
       <div className="table-toolbar snapshot-toolbar">
         <div className="toolbar-title">
           <Filter size={17} />
-          <strong>Snapshot history</strong>
-          <span id={`${filterId}-count`} aria-live="polite">
+          <strong>{focusedId === undefined ? "Snapshot history" : "Snapshot details"}</strong>
+          {focusedId === undefined && <span id={`${filterId}-count`} aria-live="polite">
             {visible.length === table.snapshots.length
               ? `${formatNumber(table.snapshots.length)} ${plural(table.snapshots.length)}`
               : `${formatNumber(visible.length)} of ${formatNumber(table.snapshots.length)} ${plural(table.snapshots.length)}`}
-          </span>
+          </span>}
         </div>
-        <label className="select-control" htmlFor={filterId}>
+        {focusedId !== undefined ? (
+          <button className="button" onClick={onShowHistory}>Show snapshot history</button>
+        ) : <label className="select-control" htmlFor={filterId}>
           <span>Operation</span>
           <select
             id={filterId}
@@ -104,85 +120,111 @@ export function SnapshotsTab({ catalogId, table }: { catalogId: string; table: T
               </option>
             ))}
           </select>
-        </label>
+        </label>}
       </div>
       {!visible.length && (
         <EmptyState
-          title="No matching snapshots"
-          detail={`No snapshots match the ${operationLabel(operation)} operation.`}
+          title={focusedId === undefined ? "No matching snapshots" : "Snapshot unavailable"}
+          detail={focusedId === undefined
+            ? `No snapshots match the ${operationLabel(operation)} operation.`
+            : `Snapshot ${focusedId} is no longer retained.`}
         />
       )}
       <div className="snapshot-history">
-        {visible.map((snapshot) => (
-          <article
-            className={[
-              "snapshot",
-              snapshot.current && "snapshot--current",
-              snapshot.operation === "replace" && "snapshot--replace",
-            ]
-              .filter(Boolean)
-              .join(" ")}
-            key={snapshot.snapshot_id}
-          >
-            <div className="snapshot__rail">
-              <span><GitCommitHorizontal size={15} /></span>
-            </div>
-            <div className="snapshot__body">
-              <header>
-                <div>
-                  <strong>{snapshot.operation ?? "unknown"}</strong>
-                  {snapshot.current && <span className="current-badge">Current</span>}
+        {visible.map((snapshot) => {
+          const id = snapshotId(snapshot);
+          const isExpanded = expanded?.scope === scope && expanded.snapshotId === id;
+          const schema = snapshot.schema_id;
+          const hasSchema = schema != null && table.schemas.some((version) => version.schema_id === schema);
+          return (
+            <article
+              className={[
+                "snapshot",
+                snapshot.current && "snapshot--current",
+                snapshot.operation === "replace" && "snapshot--replace",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+              key={id}
+            >
+              <div className="snapshot__rail">
+                <span><GitCommitHorizontal size={15} /></span>
+              </div>
+              <div className="snapshot__body">
+                <header>
+                  <div>
+                    <strong>{snapshot.operation ?? "unknown"}</strong>
+                    {snapshot.current && <span className="current-badge">Current</span>}
+                  </div>
+                  <time>{formatDate(snapshot.timestamp)}</time>
+                </header>
+                <div className="snapshot__id">
+                  <span>Snapshot</span>
+                  <code>{id}</code>
+                  {snapshot.sequence_number !== null && <span>Sequence {snapshot.sequence_number}</span>}
                 </div>
-                <time>{formatDate(snapshot.timestamp)}</time>
-              </header>
-              <div className="snapshot__id">
-                <span>Snapshot</span>
-                <code>{snapshot.snapshot_id}</code>
-                {snapshot.sequence_number !== null && <span>Sequence {snapshot.sequence_number}</span>}
+                <div className="snapshot__stats">
+                  <span className="snapshot-stat--added">
+                    <small>Added files</small>
+                    <strong>{formatNumber(snapshot.summary["added-data-files"])}</strong>
+                  </span>
+                  <span className="snapshot-stat--removed" title="Data files removed from this snapshot">
+                    <small>Removed files</small>
+                    <strong>{formatNumber(snapshot.summary["deleted-data-files"])}</strong>
+                  </span>
+                  <span title="For replace snapshots: input files removed → output files added">
+                    <small>Rewrite in → out</small>
+                    <strong>{rewriteFiles(snapshot.operation, snapshot.summary)}</strong>
+                  </span>
+                  <span>
+                    <small>Total files</small>
+                    <strong>{formatNumber(snapshot.summary["total-data-files"])}</strong>
+                  </span>
+                  <span
+                    className="snapshot-stat--added"
+                    title="Records contained in data files added by this snapshot"
+                  >
+                    <small>Rows in added files</small>
+                    <strong>{formatNumber(snapshot.summary["added-records"])}</strong>
+                  </span>
+                  <span
+                    className="snapshot-stat--removed"
+                    title="Records contained in data files removed by this snapshot"
+                  >
+                    <small>Rows in removed files</small>
+                    <strong>{formatNumber(snapshot.summary["deleted-records"])}</strong>
+                  </span>
+                  <span>
+                    <small>Total records</small>
+                    <strong>{formatNumber(snapshot.summary["total-records"])}</strong>
+                  </span>
+                  <span>
+                    <small>Total size</small>
+                    <strong>{formatBytes(snapshot.summary["total-files-size"])}</strong>
+                  </span>
+                </div>
+                <div className="snapshot__actions">
+                  <button
+                    type="button"
+                    className="button"
+                    aria-expanded={isExpanded}
+                    onClick={() => setExpanded(isExpanded ? null : { scope, snapshotId: id })}
+                  >
+                    {isExpanded ? "Hide file changes" : "View file changes"}
+                  </button>
+                  {hasSchema && (
+                    <button className="button" onClick={() => onOpenSchema(schema)}>
+                      View schema {schema}
+                    </button>
+                  )}
+                </div>
+                {isExpanded && (
+                  <SnapshotChanges catalogId={catalogId} table={table} snapshotId={id} />
+                )}
               </div>
-              <div className="snapshot__stats">
-                <span className="snapshot-stat--added">
-                  <small>Added files</small>
-                  <strong>{formatNumber(snapshot.summary["added-data-files"])}</strong>
-                </span>
-                <span className="snapshot-stat--removed" title="Data files removed from this snapshot">
-                  <small>Removed files</small>
-                  <strong>{formatNumber(snapshot.summary["deleted-data-files"])}</strong>
-                </span>
-                <span title="For replace snapshots: input files removed → output files added">
-                  <small>Rewrite in → out</small>
-                  <strong>{rewriteFiles(snapshot.operation, snapshot.summary)}</strong>
-                </span>
-                <span>
-                  <small>Total files</small>
-                  <strong>{formatNumber(snapshot.summary["total-data-files"])}</strong>
-                </span>
-                <span
-                  className="snapshot-stat--added"
-                  title="Records contained in data files added by this snapshot"
-                >
-                  <small>Rows in added files</small>
-                  <strong>{formatNumber(snapshot.summary["added-records"])}</strong>
-                </span>
-                <span
-                  className="snapshot-stat--removed"
-                  title="Records contained in data files removed by this snapshot"
-                >
-                  <small>Rows in removed files</small>
-                  <strong>{formatNumber(snapshot.summary["deleted-records"])}</strong>
-                </span>
-                <span>
-                  <small>Total records</small>
-                  <strong>{formatNumber(snapshot.summary["total-records"])}</strong>
-                </span>
-                <span>
-                  <small>Total size</small>
-                  <strong>{formatBytes(snapshot.summary["total-files-size"])}</strong>
-                </span>
-              </div>
-            </div>
-          </article>
-        ))}
+            </article>
+          );
+        })}
       </div>
     </div>
   );

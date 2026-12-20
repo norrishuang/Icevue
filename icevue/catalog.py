@@ -9,6 +9,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from enum import Enum
 from typing import Any
+from uuid import UUID
 
 import boto3
 from botocore.exceptions import ClientError
@@ -19,13 +20,19 @@ from pyiceberg.exceptions import (
     NoSuchTableError,
     RESTError,
 )
-from pyiceberg.manifest import DataFileContent
+from pyiceberg.manifest import DataFileContent, ManifestFile
 from pyiceberg.table import Table
+from pyiceberg.table.snapshots import Snapshot
 from pyiceberg.types import ListType, MapType, NestedField, StructType
 from pyiceberg.utils.concurrent import ExecutorFactory
 
 from icevue.config import Settings
-from icevue.errors import CatalogConfigurationError, CatalogConnectionError, TableNotFoundError
+from icevue.errors import (
+    CatalogConfigurationError,
+    CatalogConnectionError,
+    SmallFilesNotFoundError,
+    TableNotFoundError,
+)
 from icevue.file_sizes import build_distribution, resolve_target_file_size
 from icevue.models import (
     CatalogStatus,
@@ -37,12 +44,20 @@ from icevue.models import (
     PartitionSpec,
     SchemaField,
     SchemaVersion,
+    SmallFileSort,
+    SmallFilesPage,
+    SnapshotChangesPage,
     SnapshotInfo,
+    SnapshotLogEntry,
     SortField,
     SortOrder,
     TableDetail,
     TableRef,
 )
+from icevue.partition_values import PartitionKey, PartitionLabels
+from icevue.read_cache import MetadataReadCache
+from icevue.small_files import DataFileSize, FileSizeIndex
+from icevue.snapshot_changes import SnapshotChangesCache
 
 logger = logging.getLogger(__name__)
 
@@ -139,6 +154,10 @@ class IcebergCatalogService:
                 "ICEVUE_CATALOG_URI is required when ICEVUE_DEMO_MODE is false"
             )
         self.settings = settings
+        self._snapshot_changes = SnapshotChangesCache()
+        self._file_sizes = MetadataReadCache[tuple[UUID, int, str], FileSizeIndex](
+            max_entries=4, max_weight=100_000, weight=lambda index: index.file_count
+        )
         self.display_name = display_name or settings.catalog_name
         self.catalog = load_catalog(settings.catalog_name, **properties)
         self.signing_name = str(properties.get("rest.signing-name", "")).lower()
@@ -380,6 +399,7 @@ class IcebergCatalogService:
                     snapshot_id=snapshot.snapshot_id,
                     parent_snapshot_id=snapshot.parent_snapshot_id,
                     sequence_number=snapshot.sequence_number,
+                    schema_id=snapshot.schema_id,
                     timestamp_ms=snapshot.timestamp_ms,
                     timestamp=_iso(snapshot.timestamp_ms) or "",
                     operation=_safe_string(getattr(summary, "operation", None)) or None,
@@ -390,7 +410,7 @@ class IcebergCatalogService:
             )
 
         refs = {
-            name: _json_value(_model_dict(ref))
+            name: {**_json_value(_model_dict(ref)), "snapshot_id_text": str(ref.snapshot_id)}
             for name, ref in getattr(metadata, "refs", {}).items()
         }
         return TableDetail(
@@ -410,9 +430,22 @@ class IcebergCatalogService:
             partition_specs=specs,
             sort_orders=sort_orders,
             snapshots=snapshots,
+            snapshot_log=[
+                SnapshotLogEntry(
+                    snapshot_id=str(entry.snapshot_id), timestamp_ms=entry.timestamp_ms
+                )
+                for entry in metadata.snapshot_log
+            ],
             properties={str(key): str(value) for key, value in metadata.properties.items()},
             refs=refs,
         )
+
+    def snapshot_changes(
+        self, namespace: str, name: str, snapshot_id: int,
+        page: int, page_size: int, partition: int | None,
+    ) -> SnapshotChangesPage:
+        table = self._load_table(namespace, name)
+        return self._snapshot_changes.compare(table, snapshot_id).page(page, page_size, partition)
 
     def partitions(
         self,
@@ -453,11 +486,6 @@ class IcebergCatalogService:
         )
 
     def file_sizes(self, namespace: str, name: str) -> FileSizeDistribution:
-        """Histogram of live data files in the current snapshot.
-
-        Reads only manifest entries (no column metrics), so cost scales with
-        manifest count rather than schema width.
-        """
         table = self._load_table(namespace, name)
         metadata = table.metadata
         target, target_source = resolve_target_file_size(
@@ -469,32 +497,50 @@ class IcebergCatalogService:
                 [], snapshot_id=None, target_bytes=target, target_source=target_source
             )
 
-        io = table.io
+        return self._file_size_index(table, snapshot).distribution(target, target_source)
 
-        def read(manifest):
-            data: list[tuple[int, int]] = []
-            deletes = [0, 0]
-            for entry in manifest.fetch_manifest_entry(io, discard_deleted=True):
+    def small_files(
+        self, namespace: str, name: str, snapshot_id: int, threshold: int, sort: SmallFileSort,
+        page: int, page_size: int, partition: int | None,
+    ) -> SmallFilesPage:
+        table = self._load_table(namespace, name)
+        snapshot = table.snapshot_by_id(snapshot_id)
+        if snapshot is None:
+            raise SmallFilesNotFoundError(f"Snapshot {snapshot_id} is no longer retained")
+        index = self._file_size_index(table, snapshot)
+        return index.page(threshold, sort, page, page_size, partition)
+
+    def _file_size_index(self, table: Table, snapshot: Snapshot) -> FileSizeIndex:
+        key = table.metadata.table_uuid, snapshot.snapshot_id, snapshot.manifest_list
+
+        def read() -> FileSizeIndex:
+            try:
+                return self._read_file_sizes(table, snapshot)
+            except Exception as exc:
+                raise CatalogConnectionError("Unable to read Iceberg file size metadata") from exc
+
+        return self._file_sizes.get_or_read(key, read)
+
+    def _read_file_sizes(self, table: Table, snapshot: Snapshot) -> FileSizeIndex:
+        labels = PartitionLabels(table)
+
+        def read(manifest: ManifestFile):
+            data: list[tuple[PartitionKey, DataFileSize]] = []
+            delete_count = delete_bytes = 0
+            for entry in manifest.fetch_manifest_entry(table.io, discard_deleted=True):
                 data_file = entry.data_file
                 if data_file.content == DataFileContent.DATA:
-                    data.append((data_file.file_size_in_bytes, data_file.record_count))
+                    key = labels.key(manifest.partition_spec_id, data_file.partition)
+                    file = DataFileSize(
+                        path=data_file.file_path,
+                        size_bytes=max(0, data_file.file_size_in_bytes),
+                        record_count=max(0, data_file.record_count),
+                    )
+                    data.append((key, file))
                 else:
-                    deletes[0] += 1
-                    deletes[1] += data_file.file_size_in_bytes
-            return data, deletes
+                    delete_count += 1
+                    delete_bytes += data_file.file_size_in_bytes
+            return data, delete_count, delete_bytes
 
-        try:
-            results = list(ExecutorFactory.get_or_create().map(read, snapshot.manifests(io)))
-        except Exception as exc:
-            raise CatalogConnectionError(
-                f"Unable to read data files for {namespace}.{name}: {exc}"
-            ) from exc
-
-        return build_distribution(
-            (pair for data, _ in results for pair in data),
-            snapshot_id=snapshot.snapshot_id,
-            target_bytes=target,
-            target_source=target_source,
-            delete_file_count=sum(deletes[0] for _, deletes in results),
-            delete_file_bytes=sum(deletes[1] for _, deletes in results),
-        )
+        results = ExecutorFactory.get_or_create().map(read, snapshot.manifests(table.io))
+        return FileSizeIndex(snapshot.snapshot_id, results)

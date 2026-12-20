@@ -24,6 +24,9 @@ from icevue.models import (
     CatalogInput,
     CatalogTestResult,
     CatalogView,
+    SmallFileSort,
+    SmallFilesPage,
+    SnapshotChangesPage,
 )
 
 
@@ -42,6 +45,16 @@ class CatalogService(Protocol):
     ): ...
 
     def file_sizes(self, namespace: str, name: str): ...
+
+    def small_files(
+        self, namespace: str, name: str, snapshot_id: int, threshold: int, sort: SmallFileSort,
+        page: int, page_size: int, partition: int | None,
+    ) -> SmallFilesPage: ...
+
+    def snapshot_changes(
+        self, namespace: str, name: str, snapshot_id: int,
+        page: int, page_size: int, partition: int | None,
+    ) -> SnapshotChangesPage: ...
 
 
 class CatalogStore:

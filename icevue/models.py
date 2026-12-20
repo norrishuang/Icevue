@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, computed_field, field_validator, model_validator
 
 
 class CatalogDefinition(BaseModel):
@@ -168,12 +168,66 @@ class SnapshotInfo(BaseModel):
     snapshot_id: int
     parent_snapshot_id: int | None = None
     sequence_number: int | None = None
+    schema_id: int | None = None
     timestamp_ms: int
     timestamp: str
     operation: str | None = None
     manifest_list: str | None = None
     summary: dict[str, str] = Field(default_factory=dict)
     current: bool = False
+
+    @computed_field
+    @property
+    def snapshot_id_text(self) -> str:
+        """Exact decimal ID for clients with limited integer precision."""
+        return str(self.snapshot_id)
+
+    @computed_field
+    @property
+    def parent_snapshot_id_text(self) -> str | None:
+        return str(self.parent_snapshot_id) if self.parent_snapshot_id is not None else None
+
+
+class SnapshotLogEntry(BaseModel):
+    snapshot_id: str
+    timestamp_ms: int
+
+
+class SnapshotFileChange(BaseModel):
+    path: str
+    change: Literal["added", "removed"]
+    content: Literal["data", "position_deletes", "equality_deletes"]
+    size_bytes: int
+    record_count: int
+
+
+class SnapshotChangeCounts(BaseModel):
+    data_files: int = 0
+    data_bytes: int = 0
+    delete_files: int = 0
+    delete_bytes: int = 0
+
+
+class SnapshotPartitionChange(BaseModel):
+    index: int
+    spec_id: int
+    values: dict[str, str | None]
+    added: SnapshotChangeCounts
+    removed: SnapshotChangeCounts
+
+
+class SnapshotChangesPage(BaseModel):
+    snapshot_id: str
+    parent_snapshot_id: str | None
+    partition_count: int
+    added: SnapshotChangeCounts
+    removed: SnapshotChangeCounts
+    partitions: list[SnapshotPartitionChange] = Field(default_factory=list)
+    partition: SnapshotPartitionChange | None = None
+    files: list[SnapshotFileChange] = Field(default_factory=list)
+    page: int
+    page_size: int
+    total: int
 
 
 class TableDetail(BaseModel):
@@ -193,6 +247,7 @@ class TableDetail(BaseModel):
     partition_specs: list[PartitionSpec]
     sort_orders: list[SortOrder]
     snapshots: list[SnapshotInfo]
+    snapshot_log: list[SnapshotLogEntry] = Field(default_factory=list)
     properties: dict[str, str]
     refs: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
@@ -220,6 +275,40 @@ class FileSizeDistribution(BaseModel):
     delete_file_count: int = 0
     delete_file_bytes: int = 0
     buckets: list[FileSizeBucket]
+
+    @computed_field
+    @property
+    def snapshot_id_text(self) -> str | None:
+        return str(self.snapshot_id) if self.snapshot_id is not None else None
+
+
+SmallFileSort = Literal["count", "ratio", "bytes"]
+
+
+class SmallFilePartition(BaseModel):
+    index: int
+    spec_id: int
+    values: dict[str, str | None]
+    data_file_count: int
+    small_file_count: int
+    total_bytes: int
+
+
+class SmallFile(BaseModel):
+    path: str
+    size_bytes: int
+    record_count: int
+
+
+class SmallFilesPage(BaseModel):
+    snapshot_id: str
+    threshold_bytes: int
+    partitions: list[SmallFilePartition] = Field(default_factory=list)
+    partition: SmallFilePartition | None = None
+    files: list[SmallFile] = Field(default_factory=list)
+    page: int
+    page_size: int
+    total: int
 
 
 class PartitionPage(BaseModel):

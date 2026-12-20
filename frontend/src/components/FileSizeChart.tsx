@@ -5,6 +5,7 @@ import { getFileSizes } from "../api";
 import { formatBytes, formatCompact, formatNumber } from "../format";
 import type { FileSizeBucket, FileSizeDistribution, TableRef } from "../types";
 import { useWidth } from "./SnapshotTrends";
+import { SmallFiles } from "./SmallFiles";
 
 const HEIGHT = 200;
 const MARGIN = { top: 16, right: 16, bottom: 30, left: 52 };
@@ -239,11 +240,16 @@ export function FileSizeChart({ catalogId, table }: { catalogId: string; table: 
   const [data, setData] = useState<FileSizeDistribution | null>(null);
   const [error, setError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const snapshotId = data?.snapshot_id_text ?? (
+    data?.snapshot_id == null ? null : String(data.snapshot_id)
+  );
 
   useEffect(() => {
     const controller = new AbortController();
     setData(null);
     setError("");
+    setDiagnosticsOpen(false);
     getFileSizes(catalogId, table, controller.signal)
       .then(setData)
       .catch((reason: unknown) => {
@@ -260,9 +266,9 @@ export function FileSizeChart({ catalogId, table }: { catalogId: string; table: 
           <h3>Data file size distribution</h3>
           <span>
             {data
-              ? data.snapshot_id === null
+              ? snapshotId === null
                 ? "No current snapshot"
-                : `Current snapshot ${data.snapshot_id}`
+                : `Current snapshot ${snapshotId}`
               : ""}
           </span>
         </header>
@@ -289,6 +295,20 @@ export function FileSizeChart({ catalogId, table }: { catalogId: string; table: 
         {data && data.delete_file_count > 0 &&
           ` Delete files are excluded: ${formatNumber(data.delete_file_count)} files, ${formatBytes(data.delete_file_bytes)}.`}
       </p>
+      {data && data.data_file_count > 0 && snapshotId !== null && (
+        <>
+          <button
+            className="button"
+            aria-expanded={diagnosticsOpen}
+            onClick={() => setDiagnosticsOpen((open) => !open)}
+          >
+            {diagnosticsOpen ? "Hide small-file diagnostics" : "Diagnose small files by partition"}
+          </button>
+          {diagnosticsOpen && (
+            <SmallFiles key={snapshotId} catalogId={catalogId} table={table} snapshotId={snapshotId} />
+          )}
+        </>
+      )}
     </section>
   );
 }
