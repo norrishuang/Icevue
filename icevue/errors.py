@@ -12,3 +12,15 @@ class CatalogConnectionError(RuntimeError):
 class TableNotFoundError(RuntimeError):
     """The requested table does not exist."""
 
+
+class SnapshotChangesNotFoundError(RuntimeError):
+    """The requested snapshot or partition is unavailable."""
+
+
+class SnapshotComparisonError(RuntimeError):
+    """A retained snapshot cannot be compared with its parent."""
+
+
+class SmallFilesNotFoundError(RuntimeError):
+    """The requested snapshot or partition is unavailable for diagnosis."""
+

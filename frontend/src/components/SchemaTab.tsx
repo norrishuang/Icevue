@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Braces, Check, GitCompareArrows, Search } from "lucide-react";
-import type { SchemaVersion, TableDetail } from "../types";
+import type { SchemaVersion, SchemaVersionPair, TableDetail } from "../types";
 import { EmptyState } from "./Common";
 import { SchemaComparison } from "./SchemaComparison";
 
@@ -24,11 +24,15 @@ function SchemaSelect({ label, schemas, value, onChange }: {
   );
 }
 
-export function SchemaTab({ table }: { table: TableDetail }) {
+export function SchemaTab({ table, initialSchemaId, initialComparison }: {
+  table: TableDetail;
+  initialSchemaId?: number;
+  initialComparison?: SchemaVersionPair;
+}) {
   const current = table.schemas.find((schema) => schema.current) ?? table.schemas[0];
-  const [schemaId, setSchemaId] = useState(current?.schema_id ?? 0);
+  const [schemaId, setSchemaId] = useState(initialSchemaId ?? current?.schema_id ?? 0);
   const [query, setQuery] = useState("");
-  const [comparison, setComparison] = useState<{ fromId: number; toId: number } | null>(null);
+  const [comparison, setComparison] = useState<SchemaVersionPair | null>(initialComparison ?? null);
   const schema = table.schemas.find((item) => item.schema_id === schemaId) ?? current;
   const fields = useMemo(() => {
     const lowered = query.trim().toLowerCase();

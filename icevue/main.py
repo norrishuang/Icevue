@@ -11,7 +11,14 @@ from fastapi.staticfiles import StaticFiles
 from icevue import __version__
 from icevue.catalog_store import CatalogService, CatalogStore
 from icevue.config import Settings, get_settings
-from icevue.errors import CatalogConfigurationError, CatalogConnectionError, TableNotFoundError
+from icevue.errors import (
+    CatalogConfigurationError,
+    CatalogConnectionError,
+    SmallFilesNotFoundError,
+    SnapshotChangesNotFoundError,
+    SnapshotComparisonError,
+    TableNotFoundError,
+)
 from icevue.models import (
     CatalogCollection,
     CatalogInput,
@@ -20,8 +27,12 @@ from icevue.models import (
     CatalogView,
     FileSizeDistribution,
     PartitionPage,
+    SmallFileSort,
+    SmallFilesPage,
+    SnapshotChangesPage,
     TableDetail,
 )
+from icevue.small_files import DEFAULT_SMALL_FILE_THRESHOLD
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -149,12 +160,50 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return catalog.partitions(namespace, name, page, page_size, query)
 
     @app.get("/api/v1/file-sizes", response_model=FileSizeDistribution)
-    async def file_sizes(
+    def file_sizes(
         namespace: Annotated[str, Query(min_length=1)],
         name: Annotated[str, Query(min_length=1)],
         catalog: Annotated[CatalogService, Depends(catalog_service)],
     ) -> FileSizeDistribution:
         return catalog.file_sizes(namespace, name)
+
+    @app.get("/api/v1/small-files", response_model=SmallFilesPage)
+    def small_files(
+        namespace: Annotated[str, Query(min_length=1)],
+        name: Annotated[str, Query(min_length=1)],
+        snapshot_id: Annotated[int, Query(ge=-(2**63), le=2**63 - 1)],
+        catalog: Annotated[CatalogService, Depends(catalog_service)],
+        threshold_bytes: Annotated[int, Query(ge=1, le=2**63 - 1)] = DEFAULT_SMALL_FILE_THRESHOLD,
+        sort: SmallFileSort = "count",
+        page: Annotated[int, Query(ge=1)] = 1,
+        page_size: Annotated[int, Query(ge=1, le=100)] = 25,
+        partition: Annotated[int | None, Query(ge=0)] = None,
+    ) -> SmallFilesPage:
+        try:
+            return catalog.small_files(
+                namespace, name, snapshot_id, threshold_bytes, sort, page, page_size, partition
+            )
+        except SmallFilesNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/v1/snapshot-changes", response_model=SnapshotChangesPage)
+    def snapshot_changes(
+        namespace: Annotated[str, Query(min_length=1)],
+        name: Annotated[str, Query(min_length=1)],
+        snapshot_id: Annotated[int, Query(ge=-(2**63), le=2**63 - 1)],
+        catalog: Annotated[CatalogService, Depends(catalog_service)],
+        page: Annotated[int, Query(ge=1)] = 1,
+        page_size: Annotated[int, Query(ge=1, le=100)] = 25,
+        partition: Annotated[int | None, Query(ge=0)] = None,
+    ) -> SnapshotChangesPage:
+        try:
+            return catalog.snapshot_changes(
+                namespace, name, snapshot_id, page, page_size, partition
+            )
+        except SnapshotChangesNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except SnapshotComparisonError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     static_dir = runtime_settings.static_dir
     assets_dir = static_dir / "assets"

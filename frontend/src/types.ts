@@ -113,14 +113,62 @@ export interface SortOrder {
 
 export interface SnapshotInfo {
   snapshot_id: number;
+  snapshot_id_text?: string;
   parent_snapshot_id: number | null;
+  parent_snapshot_id_text?: string | null;
   sequence_number: number | null;
+  schema_id?: number | null;
   timestamp_ms: number;
   timestamp: string;
   operation: string | null;
   manifest_list: string | null;
   summary: Record<string, string>;
   current: boolean;
+}
+
+export interface SnapshotLogEntry {
+  snapshot_id: string;
+  timestamp_ms: number;
+}
+
+export interface SchemaVersionPair {
+  fromId: number;
+  toId: number;
+}
+
+export interface SnapshotChangeCounts {
+  data_files: number;
+  data_bytes: number;
+  delete_files: number;
+  delete_bytes: number;
+}
+
+export interface SnapshotPartitionChange {
+  index: number;
+  spec_id: number;
+  values: Record<string, string | null>;
+  added: SnapshotChangeCounts;
+  removed: SnapshotChangeCounts;
+}
+
+export interface SnapshotChangesPage {
+  snapshot_id: string;
+  parent_snapshot_id: string | null;
+  partition_count: number;
+  added: SnapshotChangeCounts;
+  removed: SnapshotChangeCounts;
+  partitions: SnapshotPartitionChange[];
+  partition: SnapshotPartitionChange | null;
+  files: {
+    path: string;
+    change: "added" | "removed";
+    content: "data" | "position_deletes" | "equality_deletes";
+    size_bytes: number;
+    record_count: number;
+  }[];
+  page: number;
+  page_size: number;
+  total: number;
 }
 
 export interface TableDetail {
@@ -140,6 +188,7 @@ export interface TableDetail {
   partition_specs: PartitionSpec[];
   sort_orders: SortOrder[];
   snapshots: SnapshotInfo[];
+  snapshot_log?: SnapshotLogEntry[];
   properties: Record<string, string>;
   refs: Record<string, Record<string, unknown>>;
 }
@@ -153,7 +202,7 @@ export interface PartitionPage {
   has_more: boolean;
 }
 
-export type TabId = "overview" | "schema" | "partitions" | "snapshots" | "properties";
+export type TabId = "overview" | "schema" | "partitions" | "snapshots" | "timeline" | "properties" | "compare";
 
 export interface FileSizeBucket {
   lower_bytes: number;
@@ -165,6 +214,7 @@ export interface FileSizeBucket {
 
 export interface FileSizeDistribution {
   snapshot_id: number | null;
+  snapshot_id_text?: string | null;
   data_file_count: number;
   total_bytes: number;
   total_records: number;
@@ -177,4 +227,26 @@ export interface FileSizeDistribution {
   delete_file_count: number;
   delete_file_bytes: number;
   buckets: FileSizeBucket[];
+}
+
+export type SmallFileSort = "count" | "ratio" | "bytes";
+
+export interface SmallFilePartition {
+  index: number;
+  spec_id: number;
+  values: Record<string, string | null>;
+  data_file_count: number;
+  small_file_count: number;
+  total_bytes: number;
+}
+
+export interface SmallFilesPage {
+  snapshot_id: string;
+  threshold_bytes: number;
+  partitions: SmallFilePartition[];
+  partition: SmallFilePartition | null;
+  files: { path: string; size_bytes: number; record_count: number }[];
+  page: number;
+  page_size: number;
+  total: number;
 }

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { AlertTriangle, Inbox, LoaderCircle, RefreshCw } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight, Inbox, LoaderCircle, RefreshCw } from "lucide-react";
+import { formatNumber } from "../format";
 
 export function LoadingState({ label = "Loading metadata" }: { label?: string }) {
   return (
@@ -62,6 +63,55 @@ export function CopyValue({ value, label }: { value: string; label: string }) {
       <span>{value}</span>
       <span className="copy-value__hint">Copy</span>
     </button>
+  );
+}
+
+export function partitionName(values: Record<string, string | null>): string {
+  return Object.entries(values).map(([key, value]) => `${key}=${value ?? "null"}`).join(", ")
+    || "Unpartitioned";
+}
+
+export function PartitionLabel({ partition }: {
+  partition: { spec_id: number; values: Record<string, string | null> };
+}) {
+  const values = Object.entries(partition.values);
+  return (
+    <div className="partition-label">
+      {values.length ? values.map(([name, value]) => (
+        <code key={name}>{name}={value ?? "null"}</code>
+      )) : <span>Unpartitioned</span>}
+      <small>Spec {partition.spec_id}</small>
+    </div>
+  );
+}
+
+export function Pagination({ page, pageSize, total, unit, onPage }: {
+  page: number;
+  pageSize: number;
+  total: number;
+  unit: string;
+  onPage: (page: number) => void;
+}) {
+  return (
+    <footer className="pagination">
+      <span>
+        {formatNumber(total ? (page - 1) * pageSize + 1 : 0)}–
+        {formatNumber(Math.min(page * pageSize, total))} of {formatNumber(total)} {unit}
+      </span>
+      {total > pageSize && (
+        <div>
+          <button className="icon-button" aria-label="Previous page" disabled={page === 1}
+            onClick={() => onPage(page - 1)}>
+            <ChevronLeft size={17} />
+          </button>
+          <span>Page {page}</span>
+          <button className="icon-button" aria-label="Next page" disabled={page * pageSize >= total}
+            onClick={() => onPage(page + 1)}>
+            <ChevronRight size={17} />
+          </button>
+        </div>
+      )}
+    </footer>
   );
 }
 

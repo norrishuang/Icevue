@@ -6,6 +6,9 @@ import type {
   CatalogTree,
   FileSizeDistribution,
   PartitionPage,
+  SmallFileSort,
+  SmallFilesPage,
+  SnapshotChangesPage,
   TableDetail,
   TableRef,
 } from "./types";
@@ -135,4 +138,38 @@ export function getFileSizes(
   return request<FileSizeDistribution>(`/api/v1/file-sizes?${tableQuery(catalogId, table)}`, {
     signal,
   });
+}
+
+export function getSmallFiles(
+  catalogId: string,
+  table: TableRef,
+  snapshotId: string,
+  thresholdBytes: number,
+  sort: SmallFileSort,
+  page: number,
+  partition: number | null,
+  signal?: AbortSignal,
+): Promise<SmallFilesPage> {
+  const params = new URLSearchParams(tableQuery(catalogId, table));
+  params.set("snapshot_id", snapshotId);
+  params.set("threshold_bytes", String(thresholdBytes));
+  params.set("sort", sort);
+  params.set("page", String(page));
+  if (partition !== null) params.set("partition", String(partition));
+  return request<SmallFilesPage>(`/api/v1/small-files?${params}`, { signal });
+}
+
+export function getSnapshotChanges(
+  catalogId: string,
+  table: TableRef,
+  snapshotId: string,
+  page: number,
+  partition: number | null,
+  signal?: AbortSignal,
+): Promise<SnapshotChangesPage> {
+  const params = new URLSearchParams(tableQuery(catalogId, table));
+  params.set("snapshot_id", snapshotId);
+  params.set("page", String(page));
+  if (partition !== null) params.set("partition", String(partition));
+  return request<SnapshotChangesPage>(`/api/v1/snapshot-changes?${params}`, { signal });
 }

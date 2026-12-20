@@ -265,7 +265,7 @@ function TrendChart({
               </span>
               <span>{formatDate(detail.snapshot.timestamp)}</span>
               <span className="trend-detail__op">{detail.snapshot.operation ?? "unknown"}</span>
-              <code>{detail.snapshot.snapshot_id}</code>
+              <code>{detail.snapshot.snapshot_id_text ?? detail.snapshot.snapshot_id}</code>
               {detail.snapshot.current && <span className="current-badge">Current</span>}
               <span className="trend-detail__index">
                 {active! + 1} of {points.length}

@@ -40,8 +40,11 @@ objects into a stable JSON contract for the UI.
 | `DELETE /api/v1/catalogs/{id}` | Delete a local connection |
 | `POST /api/v1/catalogs/test` | Test a connection without saving it |
 | `GET /api/v1/catalog` | Namespaces, table identifiers, and connection status |
-| `GET /api/v1/table` | Schema history, specs, sort orders, snapshots, refs, and properties |
+| `GET /api/v1/table` | Schema history, specs, sort orders, snapshots, snapshot log, refs, and properties |
 | `GET /api/v1/partitions` | Paginated partition metadata from PyIceberg inspection |
+| `GET /api/v1/file-sizes` | Data file size distribution for the current snapshot |
+| `GET /api/v1/small-files` | Ranked partitions or their matching small files for a retained snapshot |
+| `GET /api/v1/snapshot-changes` | Paginated partition or file changes relative to a snapshot's parent |
 | `GET /api/docs` | OpenAPI documentation |
 
 The Catalog configuration endpoints modify only Icevue's local YAML file.
@@ -58,6 +61,52 @@ still have substantial manifest metadata, so the API limits response page size.
 The first release reads the full partition inspection result before applying
 filtering and response pagination. A future release can add caching and
 manifest-level streaming for catalogs with very large partition counts.
+
+The Timeline reads `snapshot_log` from table metadata for changes to the
+current snapshot and uses retained snapshots for creation events. Repeated
+snapshot IDs in the log are retained as separate events. A creation and
+pointer change with the same snapshot ID and timestamp appear on one row.
+If the Catalog omits the log, the Timeline can still show snapshot creation.
+Named refs describe current branch and tag pointers. When available, each
+snapshot's `schema_id` identifies the schema at creation and enables links
+to the corresponding version or comparison. Metadata-only Schema changes
+have no snapshot event of their own.
+
+For Timeline navigation, exact IDs in `snapshot_log` are strings. Snapshots
+and refs provide additional string IDs alongside their existing numeric fields.
+
+The Compare view uses the existing Catalog tree and table detail endpoints.
+It matches schema fields by their exact nested paths across Catalogs, while
+same-table schema history uses field IDs. Partition and sort fields are
+compared in definition order using source field paths resolved within each
+table. Numeric schema, field, partition spec, and sort order IDs are local to
+each table. Property comparisons use the values stored in table metadata.
+Engine defaults and data contents are outside this comparison.
+
+Snapshot file comparisons support Iceberg v1 and v2. Icevue compares live
+entries in manifests that differ between the two snapshots and groups changes
+by partition spec and values. Reused manifests are skipped. Data and delete
+files are counted separately, and no table records are read. A missing parent
+returns an unavailable comparison. Each Catalog service keeps a bounded cache
+of recent comparisons so pagination can reuse them. Comparisons over 100,000
+changed files are computed on demand without entering that cache.
+
+The snapshot changes endpoint accepts `snapshot_id` as a decimal integer and
+returns exact IDs as strings. Use `snapshot_id_text` from the table response
+to preserve full precision in JavaScript. Omit `partition` to page through
+affected partitions. Pass a partition's `index` as `partition` to page through
+its changed files.
+
+The file size histogram and small-file diagnostics share a manifest scan
+keyed by table and immutable snapshot. The diagnostic endpoint takes the
+histogram's `snapshot_id_text` as `snapshot_id`. It ranks partitions containing
+at least one live data file strictly below `threshold_bytes` (32 MiB by default).
+The share uses all live data files in the partition as its denominator. Total
+data size covers all live data files in the partition. Delete files are excluded.
+Partition specs are kept distinct, including when partition values match.
+Pass a returned partition `index` as `partition` to page through its small
+files by ascending size. Each Catalog caches up to four file indexes and
+100,000 data files in total. Larger snapshots are scanned on demand.
 
 ## Security boundary
 

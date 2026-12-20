@@ -1,11 +1,7 @@
 import { useMemo } from "react";
+import { displayFieldPath, schemaFields } from "../schemaFields";
 import type { SchemaField, SchemaVersion } from "../types";
 import { EmptyState } from "./Common";
-
-interface FieldAtPath {
-  field: SchemaField;
-  path: string;
-}
 
 interface FieldChange {
   label: string;
@@ -14,23 +10,17 @@ interface FieldChange {
 }
 
 interface SchemaChange extends FieldChange {
-  id: number;
+  key: string | number;
   path: string;
 }
 
-function indexFields(fields: SchemaField[]): Map<number, FieldAtPath> {
-  const byId = new Map<number, FieldAtPath>();
+type MatchFields = "id" | "path";
 
-  function visit(siblings: SchemaField[], prefix: string) {
-    for (const field of siblings) {
-      const path = `${prefix}${field.name}`;
-      byId.set(field.id, { field, path });
-      if (field.children) visit(field.children, `${path}.`);
-    }
-  }
-
-  visit(fields, "");
-  return byId;
+function indexFields(fields: SchemaField[], match: MatchFields) {
+  return new Map(schemaFields(fields).map(({ field, path }) => [
+    match === "id" ? field.id : JSON.stringify(path),
+    { field, path: match === "id" ? path.join(".") : displayFieldPath(path) },
+  ] as const));
 }
 
 function requirement(field: SchemaField): string {
@@ -56,31 +46,40 @@ function compareFields(before: SchemaField, after: SchemaField): FieldChange[] {
   return values.filter((change) => change.before !== change.after);
 }
 
-function compareSchemas(from: SchemaVersion, to: SchemaVersion) {
-  const before = indexFields(from.fields);
-  const after = indexFields(to.fields);
+function compareSchemas(from: SchemaVersion, to: SchemaVersion, match: MatchFields, showMatches: boolean) {
+  const before = indexFields(from.fields, match);
+  const after = indexFields(to.fields, match);
   const changes: SchemaChange[] = [];
   // Keep the destination's field order, then show removed fields in source order.
-  for (const [id, target] of after) {
-    const source = before.get(id);
+  for (const [key, target] of after) {
+    const source = before.get(key);
     const fieldChanges = source
       ? compareFields(source.field, target.field)
       : [{ label: "Added", before: null, after: describe(target.field) }];
-    for (const change of fieldChanges) changes.push({ id, path: target.path, ...change });
+    if (showMatches && fieldChanges.length === 0) {
+      const value = describe(target.field);
+      fieldChanges.push({ label: "Matching", before: value, after: value });
+    }
+    for (const change of fieldChanges) changes.push({ key, path: target.path, ...change });
   }
-  for (const [id, source] of before) {
-    if (!after.has(id)) {
-      changes.push({ id, path: source.path, label: "Removed", before: describe(source.field), after: null });
+  for (const [key, source] of before) {
+    if (!after.has(key)) {
+      changes.push({ key, path: source.path, label: "Removed", before: describe(source.field), after: null });
     }
   }
   return changes;
 }
 
-export function SchemaComparison({ from, to }: { from: SchemaVersion; to: SchemaVersion }) {
-  const changes = useMemo(() => compareSchemas(from, to), [from, to]);
+export function SchemaComparison({ from, to, match = "id", showMatches = false }: {
+  from: SchemaVersion;
+  to: SchemaVersion;
+  match?: MatchFields;
+  showMatches?: boolean;
+}) {
+  const changes = useMemo(() => compareSchemas(from, to, match, showMatches), [from, to, match, showMatches]);
 
   if (changes.length === 0) {
-    return <EmptyState title="No field changes" detail={`Schema ${from.schema_id} and Schema ${to.schema_id} have the same field definitions.`} />;
+    return <EmptyState title="No field changes" detail={match === "id" ? `Schema ${from.schema_id} and Schema ${to.schema_id} have the same field definitions.` : "The tables have the same field definitions by path."} />;
   }
 
   return (
@@ -88,17 +87,17 @@ export function SchemaComparison({ from, to }: { from: SchemaVersion; to: Schema
       <table className="data-table schema-comparison" aria-label="Schema changes">
         <thead>
           <tr>
-            <th className="cell-id" scope="col">ID</th>
+            {match === "id" && <th className="cell-id" scope="col">ID</th>}
             <th scope="col">Field</th>
             <th scope="col">Change</th>
-            <th scope="col">Before</th>
-            <th scope="col">After</th>
+            <th scope="col">{match === "id" ? "Before" : "Source"}</th>
+            <th scope="col">{match === "id" ? "After" : "Target"}</th>
           </tr>
         </thead>
         <tbody>
-          {changes.map(({ id, path, label, before, after }) => (
-            <tr key={`${id}-${label}`}>
-              <td className="cell-id">{id}</td>
+          {changes.map(({ key, path, label, before, after }) => (
+            <tr key={JSON.stringify([key, label])}>
+              {match === "id" && <td className="cell-id">{key}</td>}
               <td><strong>{path}</strong></td>
               <td className="schema-comparison__change" data-change={label}>{label}</td>
               <td>{before ?? "—"}</td>

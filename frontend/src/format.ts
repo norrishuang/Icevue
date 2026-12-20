@@ -28,7 +28,7 @@ export function formatBytes(value: string | number | null | undefined): string {
   return `${bytes.toLocaleString("en-US", { maximumFractionDigits: 1 })} ${units[unit]}`;
 }
 
-export function formatDate(value: string | null | undefined): string {
+export function formatDate(value: string | null | undefined, withSeconds = false): string {
   if (!value) return "—";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
@@ -38,6 +38,7 @@ export function formatDate(value: string | null | undefined): string {
     year: "numeric",
     hour: "2-digit",
     minute: "2-digit",
+    second: withSeconds ? "2-digit" : undefined,
     hour12: false,
   }).format(date);
 }

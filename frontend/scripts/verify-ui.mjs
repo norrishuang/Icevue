@@ -8,6 +8,9 @@ let createdCatalog = false;
 
 const HOUR = 3_600_000;
 const BASE_MS = Date.UTC(2026, 6, 1, 8, 0, 0);
+const timelineMainId = "9223372036854775805";
+const timelineBranchId = "9223372036854775806";
+const timelineRootId = "7600000000000042";
 
 function snapshot(id, offsetMs, totals, { current = false, operation = "append" } = {}) {
   const timestamp_ms = offsetMs === null ? null : BASE_MS + offsetMs;
@@ -78,6 +81,11 @@ const fixtureTables = {
     snapshot(7600000000000001, 0, { records: "10", files: "1" }),
   ],
   empty: [],
+  timeline: [
+    { ...snapshot(Number(timelineBranchId), 4 * HOUR, {}), snapshot_id_text: timelineBranchId },
+    { ...snapshot(Number(timelineMainId), 2 * HOUR, {}), snapshot_id_text: timelineMainId },
+    snapshot(Number(timelineRootId), 0, {}, { current: true }),
+  ],
 };
 const operationSnapshots = fixtureTables.operations;
 
@@ -100,7 +108,15 @@ function fixtureTable(name, snapshots) {
     sort_orders: [{ order_id: 0, current: true, fields: [] }],
     snapshots,
     properties: {},
-    refs: {},
+    refs: name === "timeline" ? {
+      preview: { "snapshot-id": Number(timelineBranchId), snapshot_id_text: timelineBranchId, type: "branch" },
+    } : {},
+    snapshot_log: name === "timeline" ? [
+      { snapshot_id: timelineRootId, timestamp_ms: BASE_MS },
+      { snapshot_id: "99", timestamp_ms: BASE_MS + HOUR },
+      { snapshot_id: timelineMainId, timestamp_ms: BASE_MS + 2 * HOUR },
+      { snapshot_id: timelineRootId, timestamp_ms: BASE_MS + 2 * HOUR },
+    ] : [],
   };
 }
 
@@ -139,6 +155,135 @@ async function mockFixtureCatalog(page) {
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
+}
+
+async function verifyTimeline(page, label) {
+  const timeline = page.getByRole("button", { name: "Timeline", exact: true });
+  await timeline.click();
+  const rows = page.getByRole("list", { name: "Table change events" }).getByRole("listitem");
+  const rollback = rows.filter({ hasText: "Returned to earlier snapshot" });
+  await rollback.waitFor();
+  assert(await rows.count() === 4, `${label}: duplicate creation and pointer events`);
+  assert(await rollback.locator("time").getAttribute("datetime") === "2026-07-29T05:48:12.000Z",
+    `${label}: rollback timestamp does not come from snapshot-log`);
+  await assertNoHorizontalOverflow(page, `${label} timeline`);
+
+  await rollback.getByRole("button", { name: "Compare snapshot schemas 2 → 1" }).click();
+  const from = page.getByRole("combobox", { name: "From" });
+  const to = page.getByRole("combobox", { name: "To" });
+  await from.waitFor();
+  assert(await from.inputValue() === "2" && await to.inputValue() === "1", `${label}: wrong rollback diff`);
+
+  await timeline.click();
+  await page.getByRole("combobox", { name: "Show", exact: true }).selectOption({ label: "Snapshot creation" });
+  assert(await rows.count() === 3, `${label}: rollback leaked into creation filter`);
+  await page.getByRole("button", { name: "Open snapshot 913740415582630 for release-2026-07" }).click();
+  const card = page.locator(".snapshot-history article");
+  await card.getByText("913740415582630", { exact: true }).waitFor();
+  assert(await card.count() === 1 && await page.locator(".filesize").count() === 0,
+    `${label}: reference did not open focused snapshot details`);
+  await card.getByRole("button", { name: "View schema 1" }).click();
+  const version = page.getByRole("combobox", { name: "Version" });
+  await version.waitFor();
+  assert(await version.inputValue() === "1", `${label}: reference did not reach historical schema`);
+}
+
+async function verifyTimelineMetadataEdges(page, mobile) {
+  await page.getByRole("button", { name: "Timeline", exact: true }).click();
+  await page.getByText("Current-snapshot history is unavailable for this table.").waitFor();
+  await page.getByRole("combobox", { name: "Show", exact: true }).selectOption("switches");
+  await page.getByText("No current snapshot history", { exact: true }).waitFor();
+
+  await openFixture(page, "timeline", { mobile });
+  await page.getByRole("button", { name: "Timeline", exact: true }).click();
+  const rows = page.getByRole("list", { name: "Table change events" }).getByRole("listitem");
+  await rows.first().getByRole("button", { name: `Open snapshot ${timelineBranchId}`, exact: true }).waitFor();
+  await rows.nth(1).getByText("Returned to earlier snapshot").waitFor();
+  await rows.nth(2).getByRole("button", { name: `Open snapshot ${timelineMainId}`, exact: true }).waitFor();
+  await page.getByText("Snapshot metadata unavailable", { exact: true }).waitFor();
+  assert(await rows.getByRole("button", { name: /^View schema/ }).count() === 0,
+    "Missing snapshot schema IDs should not link to the current schema");
+  await page.getByRole("button", { name: `Open snapshot ${timelineBranchId} for preview` }).click();
+  await page.locator(".snapshot__id").getByText(timelineBranchId, { exact: true }).waitFor();
+}
+
+async function verifySnapshotChanges(page, label) {
+  const queries = [];
+  const capture = (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/v1/snapshot-changes") queries.push(url.searchParams);
+  };
+  page.on("request", capture);
+  try {
+    await page.getByRole("button", { name: /^Snapshots/ }).click();
+    const rewrite = page.locator(".snapshot--replace");
+    const open = rewrite.getByRole("button", { name: "View file changes" });
+    await open.waitFor();
+    assert(queries.length === 0, `${label}: snapshot changes loaded before the row was expanded`);
+    await open.click();
+    const changes = rewrite.getByRole("region", { name: "Snapshot file changes" });
+    await changes.getByText("Compared with parent snapshot").waitFor();
+    const partitions = changes.getByRole("table", { name: "Affected partitions" });
+    const checkout = partitions.getByRole("row").filter({ hasText: "event_type=checkout" });
+    await checkout.getByText("29 data", { exact: false }).waitFor();
+    await assertNoHorizontalOverflow(page, `${label} snapshot partition changes`);
+    await checkout.getByRole("button", { name: /^View files/ }).click();
+    const files = changes.getByRole("table", { name: "Changed files in selected partition" });
+    await files.getByText("913740415582631-0000.parquet", { exact: false }).waitFor();
+    await changes.getByRole("button", { name: "Next page" }).click();
+    await changes.getByText("Page 2", { exact: true }).waitFor();
+    assert(await files.getByRole("row").count() === 9, `${label}: unexpected file count on page 2`);
+    await assertNoHorizontalOverflow(page, `${label} snapshot file changes`);
+    await changes.getByRole("button", { name: "Changed partitions" }).click();
+    await partitions.waitFor();
+    assert(queries.every((query) => query.get("snapshot_id") === "913740415582631"),
+      `${label}: changes requested for the wrong snapshot`);
+    await rewrite.getByRole("button", { name: "Hide file changes" }).click();
+    await changes.waitFor({ state: "detached" });
+  } finally {
+    page.off("request", capture);
+  }
+}
+
+async function verifySmallFiles(page, label) {
+  await page.getByRole("button", { name: /^Snapshots/ }).click();
+  const open = page.getByRole("button", { name: "Diagnose small files by partition" });
+  const diagnosis = page.getByRole("region", { name: "Small-file diagnostics" });
+  await open.waitFor();
+  assert(await diagnosis.count() === 0, `${label}: small-file diagnostics opened automatically`);
+  await open.click();
+  const partitions = diagnosis.getByRole("table", { name: "Partitions with small files" });
+  await partitions.waitFor();
+  assert(await diagnosis.getByLabel("Small files below").inputValue() === String(32 * 1024 ** 2),
+    `${label}: incorrect default small-file threshold`);
+
+  for (const [option, sort] of [["Small-file share", "ratio"], ["Total data size", "bytes"]]) {
+    const changed = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname === "/api/v1/small-files" && url.searchParams.get("sort") === sort;
+    });
+    await diagnosis.getByLabel("Sort partitions by").selectOption({ label: option });
+    const result = await (await changed).json();
+    assert(result.snapshot_id === "913740415582632", `${label}: diagnosis switched snapshots`);
+    await partitions.getByRole("row").nth(1).waitFor();
+    const [first, second] = result.partitions;
+    const score = (item) => sort === "ratio" ? item.small_file_count / item.data_file_count : item.total_bytes;
+    assert(score(first) >= score(second), `${label}: wrong ${sort} sort order`);
+  }
+
+  await diagnosis.getByRole("button", { name: "Next page" }).click();
+  await diagnosis.getByText("Page 2", { exact: true }).waitFor();
+  await partitions.getByRole("button", { name: /^View small files for/ }).first().click();
+  const files = diagnosis.getByRole("table", { name: "Small files in selected partition" });
+  await files.getByRole("row").nth(1).getByTitle("Copy file path").waitFor();
+  await assertNoHorizontalOverflow(page, `${label} small files`);
+  await diagnosis.getByRole("button", { name: "Back to partitions" }).click();
+  await diagnosis.getByText("Page 2", { exact: true }).waitFor();
+  await diagnosis.getByLabel("Small files below").selectOption({ label: "8 MiB" });
+  await diagnosis.getByText("Page 1", { exact: true }).waitFor();
+  await assertNoHorizontalOverflow(page, `${label} small-file partitions`);
+  await page.getByRole("button", { name: "Hide small-file diagnostics" }).click();
+  await diagnosis.waitFor({ state: "detached" });
 }
 
 async function openFixture(page, name, { mobile = false } = {}) {
@@ -452,6 +597,82 @@ async function verifySchemaComparison(page, label) {
     `${label}: field version was reset`);
 }
 
+async function verifyCrossCatalogComparison(page, label) {
+  await page.getByRole("button", { name: "Compare", exact: true }).click();
+  const catalog = page.getByRole("combobox", { name: "Target Catalog" });
+  const table = page.getByRole("combobox", { name: "Target table" });
+  await page.getByText("No field changes", { exact: true }).waitFor();
+  assert(await catalog.inputValue() === "e2e-demo", `${label}: wrong default target Catalog`);
+  assert(await table.inputValue() === '["analytics","events"]', `${label}: same-name table not selected`);
+  await page.getByText("Partition specs match.", { exact: true }).waitFor();
+  await page.getByText("Sort orders match.", { exact: true }).waitFor();
+
+  const targetRoute = (url) => url.pathname === "/api/v1/table" &&
+    url.searchParams.get("catalog_id") === "e2e-demo" && url.searchParams.get("name") === "events";
+  const modifyTarget = async (route) => {
+    const original = await route.fetch();
+    const detail = await original.json();
+    const reassignIds = (fields) => fields.map((field) => ({
+      ...field,
+      id: field.id + 1000,
+      name: field.name === "amount" ? "total_amount" : field.name,
+      type: field.id === 8 ? "int" : field.type,
+      children: reassignIds(field.children ?? []),
+    }));
+    detail.schemas.find((item) => item.current).fields = [
+      ...reassignIds(detail.schemas.find((item) => item.current).fields),
+      { id: 8, name: "context.country", type: "string", required: false, doc: null },
+    ];
+    detail.current_schema_id = 20;
+    detail.schemas.find((item) => item.current).schema_id = 20;
+    const spec = detail.partition_specs.find((item) => item.current);
+    spec.spec_id = 42;
+    detail.default_spec_id = 42;
+    spec.fields = spec.fields.map((field) => ({ ...field, field_id: field.field_id + 1000, source_id: field.source_id + 1000 }));
+    spec.fields.push({ field_id: 777, source_id: 1008, name: "country_bucket", transform: "bucket[16]" });
+    const order = detail.sort_orders.find((item) => item.current);
+    order.order_id = 37;
+    detail.default_sort_order_id = 37;
+    order.fields[0] = { source_id: 1008, transform: "identity", direction: "asc", null_order: "nulls-first" };
+    detail.properties["write.target-file-size-bytes"] = "268435456";
+    detail.properties["test.empty"] = "";
+    detail.format_version = 3;
+    await route.fulfill({ response: original, json: detail });
+  };
+
+  await page.route(targetRoute, modifyTarget);
+  try {
+    await table.selectOption({ label: "analytics.sessions" });
+    await page.locator(".comparison-tables").getByText("analytics.sessions", { exact: true }).waitFor();
+    await table.selectOption({ label: "analytics.events" });
+    const schema = page.getByRole("table", { name: "Schema changes" });
+    const rows = schema.locator("tbody tr");
+    await schema.getByText('"context.country"', { exact: true }).waitFor();
+    const actual = await rows.evaluateAll((items) => Array.from(items, (row) =>
+      Array.from(row.cells, (cell) => cell.textContent).join("|")));
+    assert(actual.includes("context.country|Type changed|string|int"), `${label}: missing nested change`);
+    assert(actual.includes('"context.country"|Added|—|string · Optional'), `${label}: dotted path collision`);
+    assert(actual.some((row) => row.startsWith("amount|Removed|")) &&
+      actual.some((row) => row.startsWith("total_amount|Added|")), `${label}: cross-Catalog rename inference`);
+    assert(!actual.some((row) => row.startsWith("event_id|")), `${label}: field ID caused false schema drift`);
+    const partitions = page.getByRole("table", { name: "Partition fields" });
+    await partitions.getByText("country_bucket ← bucket[16](context.country)", { exact: true }).waitFor();
+    assert(await partitions.locator("tbody tr").count() === 1, `${label}: spec IDs caused false partition drift`);
+    await page.getByRole("table", { name: "Sort fields" })
+      .getByText("identity(context.country) · asc · nulls-first", { exact: true }).waitFor();
+    const properties = page.getByRole("table", { name: "Table properties", exact: true });
+    await properties.getByRole("row", { name: /write.target-file-size-bytes/ }).getByText("268435456").waitFor();
+    await properties.getByRole("row", { name: /Iceberg format version/ }).getByText("Changed").waitFor();
+    await properties.getByRole("row", { name: /test.empty/ }).getByText('\"\"', { exact: true }).waitFor();
+    await page.getByRole("checkbox", { name: "Show matching values" }).check();
+    await schema.getByRole("row", { name: /event_id Matching/ }).waitFor();
+    assert(await partitions.locator("tbody tr").count() === 3, `${label}: matching partitions missing`);
+    await assertNoHorizontalOverflow(page, `${label} cross-Catalog comparison`);
+  } finally {
+    await page.unroute(targetRoute, modifyTarget);
+  }
+}
+
 try {
   const desktop = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   desktop.on("console", (message) => {
@@ -495,6 +716,10 @@ try {
   await desktop.getByLabel("Select catalog").selectOption("demo");
   await desktop.getByRole("heading", { name: "events" }).waitFor();
   await verifySchemaComparison(desktop, "desktop");
+  await verifySnapshotChanges(desktop, "desktop");
+  await verifySmallFiles(desktop, "desktop");
+  await verifyTimeline(desktop, "desktop");
+  await verifyCrossCatalogComparison(desktop, "desktop");
 
   const expectedViews = [
     ["Schema", "event_id"],
@@ -512,21 +737,28 @@ try {
     }
   }
 
+  const mobile = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await mobile.goto(baseUrl, { waitUntil: "networkidle" });
+  await mobile.getByRole("heading", { name: "events" }).waitFor();
+  await verifySchemaComparison(mobile, "mobile");
+  await verifySnapshotChanges(mobile, "mobile");
+  await verifySmallFiles(mobile, "mobile");
+  await verifyTimeline(mobile, "mobile");
+  await verifyCrossCatalogComparison(mobile, "mobile");
+  await mobile.getByTitle("Open catalog").first().click();
+  await mobile.getByRole("navigation", { name: "Catalog tables" }).waitFor();
+  await mobile.getByRole("button", { name: /orders/ }).first().click();
+  await mobile.getByRole("heading", { name: "orders" }).waitFor();
+
   await desktop.getByTitle("Catalog settings").click();
   await desktop.getByRole("button", { name: /E2E Demo/ }).click();
   desktop.once("dialog", (dialog) => dialog.accept());
   await desktop.getByTitle("Delete catalog").click();
   await desktop.locator('option[value="e2e-demo"]').waitFor({ state: "detached" });
+  createdCatalog = false;
   await desktop.getByTitle("Close settings").click();
-
-  const mobile = await browser.newPage({ viewport: { width: 390, height: 844 } });
-  await mobile.goto(baseUrl, { waitUntil: "networkidle" });
-  await mobile.getByRole("heading", { name: "events" }).waitFor();
-  await verifySchemaComparison(mobile, "mobile");
-  await mobile.getByTitle("Open catalog").first().click();
-  await mobile.getByRole("navigation", { name: "Catalog tables" }).waitFor();
-  await mobile.getByRole("button", { name: /orders/ }).first().click();
-  await mobile.getByRole("heading", { name: "orders" }).waitFor();
+  await desktop.getByRole("button", { name: "Compare", exact: true }).click();
+  await desktop.getByText("Add another Catalog", { exact: true }).waitFor();
 
   for (const [viewport, mobile] of [
     [{ width: 1440, height: 900 }, false],
@@ -545,6 +777,7 @@ try {
     await page.getByRole("combobox", { name: "Version" }).waitFor();
     assert(await page.getByRole("button", { name: "Compare versions" }).count() === 0,
       "Single schema should not offer a comparison");
+    await verifyTimelineMetadataEdges(page, mobile);
     await verifySnapshotCharts(page, { mobile });
     await context.close();
   }
