@@ -412,6 +412,46 @@ async function verifySnapshotCharts(page, { mobile }) {
   assert((await page.locator(".snapshot-trends").count()) === 0, `${label}: charts shown without snapshots`);
 }
 
+async function verifySchemaComparison(page, label) {
+  await page.getByRole("button", { name: /^Schema/ }).click();
+  const filter = page.getByPlaceholder("Filter fields");
+  await filter.fill("event_id");
+  await page.getByRole("button", { name: "Compare versions" }).click();
+  const from = page.getByRole("combobox", { name: "From", exact: true });
+  const to = page.getByRole("combobox", { name: "To", exact: true });
+  assert(await from.inputValue() === "1" && await to.inputValue() === "2", `${label}: default schema pair`);
+
+  const changes = page.getByRole("table", { name: "Schema changes" });
+  const rows = () => changes.locator("tbody tr").evaluateAll((items) =>
+    items.map((row) => Array.from(row.cells, (cell) => cell.textContent)),
+  );
+  const expected = [
+    ["3", "event_type", "Renamed", "event_name", "event_type"],
+    ["3", "event_type", "Documentation changed", "—", "Event category used for partitioning."],
+    ["4", "user_id", "Type changed", "int", "long"],
+    ["4", "user_id", "Requiredness changed", "Required", "Optional"],
+    ["8", "context.country", "Renamed", "country_code", "country"],
+    ["6", "amount", "Added", "—", "decimal(18, 2) · Optional"],
+    ["12", "legacy_source", "Removed", "string · Optional", "—"],
+  ];
+  const forward = await rows();
+  assert(JSON.stringify(forward) === JSON.stringify(expected), `${label}: schema changes ${JSON.stringify(forward)}`);
+  await assertNoHorizontalOverflow(page, `${label} schema comparison`);
+
+  await from.selectOption("2");
+  await page.getByText("No field changes", { exact: true }).waitFor();
+  await to.selectOption("1");
+  const reverse = await rows();
+  assert(reverse.some((row) => row.join("|") === "8|context.country_code|Renamed|country|country_code"),
+    `${label}: reverse nested rename`);
+  assert(reverse.some((row) => row.join("|") === "6|amount|Removed|decimal(18, 2) · Optional|—"),
+    `${label}: reverse field removal`);
+  await page.getByRole("button", { name: "Back to fields" }).click();
+  assert(await filter.inputValue() === "event_id", `${label}: field filter was reset`);
+  assert(await page.getByRole("combobox", { name: "Version" }).inputValue() === "2",
+    `${label}: field version was reset`);
+}
+
 try {
   const desktop = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   desktop.on("console", (message) => {
@@ -454,6 +494,7 @@ try {
   await desktop.getByRole("heading", { name: "events" }).waitFor();
   await desktop.getByLabel("Select catalog").selectOption("demo");
   await desktop.getByRole("heading", { name: "events" }).waitFor();
+  await verifySchemaComparison(desktop, "desktop");
 
   const expectedViews = [
     ["Schema", "event_id"],
@@ -481,6 +522,7 @@ try {
   const mobile = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await mobile.goto(baseUrl, { waitUntil: "networkidle" });
   await mobile.getByRole("heading", { name: "events" }).waitFor();
+  await verifySchemaComparison(mobile, "mobile");
   await mobile.getByTitle("Open catalog").first().click();
   await mobile.getByRole("navigation", { name: "Catalog tables" }).waitFor();
   await mobile.getByRole("button", { name: /orders/ }).first().click();
@@ -499,6 +541,10 @@ try {
     await mockFixtureCatalog(page);
     await page.goto(baseUrl, { waitUntil: "networkidle" });
     await page.getByRole("heading", { name: "unordered", exact: true }).waitFor();
+    await page.getByRole("button", { name: /^Schema/ }).click();
+    await page.getByRole("combobox", { name: "Version" }).waitFor();
+    assert(await page.getByRole("button", { name: "Compare versions" }).count() === 0,
+      "Single schema should not offer a comparison");
     await verifySnapshotCharts(page, { mobile });
     await context.close();
   }

@@ -126,6 +126,8 @@ class SchemaField(BaseModel):
     type: str
     required: bool
     doc: str | None = None
+    type_kind: Literal["struct", "list", "map"] | None = None
+    children: list[SchemaField] = Field(default_factory=list)
 
 
 class SchemaVersion(BaseModel):

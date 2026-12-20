@@ -37,7 +37,9 @@ The first release provides:
 - Searchable namespace and table navigation
 - Multiple REST Catalog connections with an in-app switcher
 - File-backed catalog configuration with connection testing
-- Current and historical schemas
+- Current and historical schemas, with version comparison by Iceberg field ID
+  for additions, removals, renames, type, requiredness, and documentation
+  changes, including nested fields
 - Partition specs and a filterable, paginated partition list
 - Snapshot history and summary statistics, listed newest first, with an
   operation dropdown (append, replace, overwrite, delete, and others) that

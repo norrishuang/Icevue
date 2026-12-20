@@ -8,8 +8,9 @@ import httpx
 import pytest
 import yaml
 from fastapi import FastAPI
+from pyiceberg.types import ListType, LongType, MapType, NestedField, StringType, StructType
 
-from icevue.catalog import IcebergCatalogService
+from icevue.catalog import IcebergCatalogService, _schema_field
 from icevue.config import get_settings
 from icevue.main import create_app
 
@@ -83,6 +84,33 @@ def test_table_detail_contains_rich_metadata() -> None:
         == payload["snapshots"][1]["summary"]["deleted-records"]
     )
     assert payload["properties"]["write.parquet.compression-codec"] == "zstd"
+
+
+def test_schema_field_preserves_ids_of_nested_collection_fields() -> None:
+    attributes = MapType(
+        key_id=4,
+        key=StringType(),
+        value_id=5,
+        value=LongType(),
+        value_required=False,
+    )
+    item = StructType(NestedField(3, "attributes", attributes, required=True, doc="Item metadata"))
+    items = ListType(element_id=2, element=item, element_required=False)
+
+    field = _schema_field(NestedField(1, "items", items, required=True))
+
+    assert (field.id, field.type_kind, field.type) == (1, "list", str(items))
+    element, = field.children
+    assert (element.id, element.name, element.type_kind, element.required) == (
+        2, "element", "struct", False
+    )
+    nested, = element.children
+    assert (nested.id, nested.name, nested.type_kind, nested.doc) == (
+        3, "attributes", "map", "Item metadata"
+    )
+    key, value = nested.children
+    assert (key.id, key.name, key.type, key.required) == (4, "key", "string", True)
+    assert (value.id, value.name, value.type, value.required) == (5, "value", "long", False)
 
 
 def test_partition_pagination_and_filtering() -> None:

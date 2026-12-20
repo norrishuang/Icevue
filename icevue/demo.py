@@ -84,7 +84,13 @@ class DemoCatalogService:
         fields = [
             SchemaField(id=1, name="event_id", type="string", required=True),
             SchemaField(id=2, name="event_time", type="timestamptz", required=True),
-            SchemaField(id=3, name="event_type", type="string", required=True),
+            SchemaField(
+                id=3,
+                name="event_type",
+                type="string",
+                required=True,
+                doc="Event category used for partitioning.",
+            ),
             SchemaField(id=4, name="user_id", type="long", required=False),
             SchemaField(
                 id=5,
@@ -92,6 +98,22 @@ class DemoCatalogService:
                 type="struct<device: string, country: string, attributes: map<string, string>>",
                 required=False,
                 doc="Enrichment attributes captured at ingestion time.",
+                type_kind="struct",
+                children=[
+                    SchemaField(id=7, name="device", type="string", required=False),
+                    SchemaField(id=8, name="country", type="string", required=False),
+                    SchemaField(
+                        id=9,
+                        name="attributes",
+                        type="map<string, string>",
+                        required=False,
+                        type_kind="map",
+                        children=[
+                            SchemaField(id=10, name="key", type="string", required=True),
+                            SchemaField(id=11, name="value", type="string", required=False),
+                        ],
+                    ),
+                ],
             ),
             SchemaField(id=6, name="amount", type="decimal(18, 2)", required=False),
         ]
@@ -102,6 +124,24 @@ class DemoCatalogService:
                 SchemaField(id=3, name="status", type="string", required=True),
                 SchemaField(id=4, name="payload", type="string", required=False),
             ]
+
+        previous_fields = fields[:-1]
+        if is_events:
+            event_type, user_id, context = fields[2:5]
+            previous_fields[2] = event_type.model_copy(update={"name": "event_name", "doc": None})
+            previous_fields[3] = user_id.model_copy(update={"type": "int", "required": True})
+            device, country, attributes = context.children
+            previous_fields[4] = context.model_copy(update={
+                "type": context.type.replace("country:", "country_code:"),
+                "children": [
+                    device,
+                    country.model_copy(update={"name": "country_code"}),
+                    attributes,
+                ],
+            })
+            previous_fields.append(
+                SchemaField(id=12, name="legacy_source", type="string", required=False)
+            )
 
         now_ms = 1785368892000
         partition_fields = (
@@ -178,7 +218,7 @@ class DemoCatalogService:
             default_spec_id=1 if partition_fields else 0,
             default_sort_order_id=1,
             schemas=[
-                SchemaVersion(schema_id=1, fields=fields[:-1], current=False),
+                SchemaVersion(schema_id=1, fields=previous_fields, current=False),
                 SchemaVersion(schema_id=2, fields=fields, current=True),
             ],
             partition_specs=[

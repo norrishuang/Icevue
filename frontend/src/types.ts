@@ -73,6 +73,8 @@ export interface SchemaField {
   type: string;
   required: boolean;
   doc: string | null;
+  type_kind?: "struct" | "list" | "map" | null;
+  children?: SchemaField[];
 }
 
 export interface SchemaVersion {
