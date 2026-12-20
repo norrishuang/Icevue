@@ -898,6 +898,14 @@ code,
   margin-bottom: 12px;
 }
 
+.schema-toolbar {
+  flex-wrap: wrap;
+}
+
+.schema-toolbar .button {
+  margin-top: 0;
+}
+
 .toolbar-title {
   display: flex;
   min-width: 0;
@@ -1024,6 +1032,28 @@ code,
 .data-table .cell-doc {
   width: 40%;
   white-space: normal;
+}
+
+.schema-comparison {
+  min-width: 590px;
+}
+
+.schema-comparison td {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.schema-comparison .schema-comparison__change {
+  width: 165px;
+  white-space: nowrap;
+}
+
+.schema-comparison__change[data-change="Added"] {
+  color: var(--green);
+}
+
+.schema-comparison__change[data-change="Removed"] {
+  color: var(--red);
 }
 
 .type-code {

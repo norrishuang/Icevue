@@ -21,6 +21,7 @@ from pyiceberg.exceptions import (
 )
 from pyiceberg.manifest import DataFileContent
 from pyiceberg.table import Table
+from pyiceberg.types import ListType, MapType, NestedField, StructType
 from pyiceberg.utils.concurrent import ExecutorFactory
 
 from icevue.config import Settings
@@ -102,6 +103,30 @@ def _model_dict(value: Any) -> dict[str, Any]:
     if hasattr(value, "dict"):
         return value.dict(by_alias=True, exclude_none=True)
     return {}
+
+
+def _schema_field(field: NestedField) -> SchemaField:
+    field_type = field.field_type
+    result = SchemaField(
+        id=field.field_id,
+        name=field.name,
+        type=str(field_type),
+        required=field.required,
+        doc=field.doc,
+    )
+    if isinstance(field_type, StructType):
+        result.type_kind = "struct"
+        result.children = [_schema_field(child) for child in field_type.fields]
+    elif isinstance(field_type, ListType):
+        result.type_kind = "list"
+        result.children = [_schema_field(field_type.element_field)]
+    elif isinstance(field_type, MapType):
+        result.type_kind = "map"
+        result.children = [
+            _schema_field(field_type.key_field),
+            _schema_field(field_type.value_field),
+        ]
+    return result
 
 
 class IcebergCatalogService:
@@ -299,16 +324,7 @@ class IcebergCatalogService:
             SchemaVersion(
                 schema_id=schema.schema_id,
                 current=schema.schema_id == metadata.current_schema_id,
-                fields=[
-                    SchemaField(
-                        id=field.field_id,
-                        name=field.name,
-                        type=str(field.field_type),
-                        required=field.required,
-                        doc=field.doc,
-                    )
-                    for field in schema.fields
-                ],
+                fields=[_schema_field(field) for field in schema.fields],
             )
             for schema in metadata.schemas
         ]
