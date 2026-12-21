@@ -15,6 +15,7 @@ from icevue.models import (
     SmallFilePartition,
     SmallFileSort,
     SmallFilesPage,
+    TableHealth,
 )
 from icevue.partition_values import PartitionKey
 
@@ -58,7 +59,9 @@ class FileSizeIndex:
         self.snapshot_id = snapshot_id
         grouped: dict[PartitionKey, list[DataFileSize]] = defaultdict(list)
         delete_count = delete_bytes = 0
+        self.manifest_count = 0
         for files, count, size in manifests:
+            self.manifest_count += 1
             delete_count += count
             delete_bytes += size
             for key, file in files:
@@ -92,6 +95,33 @@ class FileSizeIndex:
                 "target_file_size_bytes": target,
                 "target_file_size_source": source,
             }
+        )
+
+    def health(self) -> TableHealth:
+        threshold = DEFAULT_SMALL_FILE_THRESHOLD
+        small_files = most_small_files = 0
+        top_index = None
+        for index, partition in enumerate(self.partitions):
+            count = partition.small_file_count(threshold)
+            small_files += count
+            if count > most_small_files:
+                most_small_files = count
+                top_index = index
+
+        top_partition = (
+            self.partitions[top_index].summary(top_index, most_small_files)
+            if top_index is not None else None
+        )
+
+        return TableHealth(
+            snapshot_id=str(self.snapshot_id),
+            threshold_bytes=threshold,
+            data_file_count=self.file_count,
+            small_file_count=small_files,
+            delete_file_count=self._distribution.delete_file_count,
+            delete_file_bytes=self._distribution.delete_file_bytes,
+            manifest_count=self.manifest_count,
+            top_partition=top_partition,
         )
 
     def page(

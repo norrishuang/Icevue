@@ -52,15 +52,26 @@ The first release provides:
   or invalid totals are shown as gaps rather than zero.
 - On-demand snapshot file comparison for Iceberg v1 and v2. Open a snapshot
   to see affected partitions, changes to data and delete files, and the
-  paginated file list for each partition. Comparisons use the retained parent
-  snapshot, or an empty table for a snapshot with no parent.
+  paginated file list for each partition. Compare with the retained parent
+  or select any two retained snapshots using their IDs, branches, or tags.
+  The parent comparison for a snapshot with no parent uses an empty table.
 - Small-file diagnostics from the current snapshot's file size histogram.
   Set a size threshold, rank affected partitions by small-file count, share,
   or total data size, and inspect the matching files in each partition.
+- Table health in Overview, with current-snapshot small-file, delete-file,
+  and manifest metrics, the last metadata commit, and direct links to the
+  partition with the most small files and the latest retained replace on
+  the current snapshot lineage.
+- On-demand Catalog inspection for selected tables. Rank results by oldest
+  metadata commit, small-file share, or delete-file count and open each table
+  directly from the results.
 - A table change timeline for snapshot creation and changes to the current
   snapshot, including returns to earlier snapshots. Open snapshots from
   branch or tag pointers, and follow their Schema links to view or compare
   the versions recorded at snapshot creation.
+- Metadata commits in Timeline, including schema-only changes. Expand a
+  retained version to compare its schema, partition spec, sort order, and
+  properties with the previous retained version.
 - A Compare view for tables in two configured Catalogs. It shows differences
   in their current schemas, default partition specs and sort orders, Iceberg
   format versions, and stored table properties.

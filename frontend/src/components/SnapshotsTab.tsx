@@ -6,6 +6,7 @@ import type { SnapshotInfo, TableDetail } from "../types";
 import { EmptyState } from "./Common";
 import { FileSizeChart } from "./FileSizeChart";
 import { SnapshotChanges } from "./SnapshotChanges";
+import { SnapshotCompare } from "./SnapshotCompare";
 import { SnapshotTrends } from "./SnapshotTrends";
 
 function rewriteFiles(
@@ -47,10 +48,11 @@ function operationOptions(snapshots: SnapshotInfo[]): string[] {
   return values.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
 }
 
-export function SnapshotsTab({ catalogId, table, focusedId, onShowHistory, onOpenSchema }: {
+export function SnapshotsTab({ catalogId, table, focusedId, showFileChanges, onShowHistory, onOpenSchema }: {
   catalogId: string;
   table: TableDetail;
   focusedId?: string;
+  showFileChanges?: boolean;
   onShowHistory: () => void;
   onOpenSchema: (id: number) => void;
 }) {
@@ -58,7 +60,9 @@ export function SnapshotsTab({ catalogId, table, focusedId, onShowHistory, onOpe
   // The filter is scoped to one catalog table, so switching tables starts from all operations.
   const scope = `${catalogId}\u0000${table.identifier}`;
   const [filter, setFilter] = useState({ scope, operation: ALL_OPERATIONS });
-  const [expanded, setExpanded] = useState<{ scope: string; snapshotId: string } | null>(null);
+  const [expanded, setExpanded] = useState<{ scope: string; snapshotId: string } | null>(
+    showFileChanges && focusedId !== undefined ? { scope, snapshotId: focusedId } : null,
+  );
   const options = useMemo(() => operationOptions(table.snapshots), [table.snapshots]);
   const operation =
     filter.scope === scope && options.includes(filter.operation) ? filter.operation : ALL_OPERATIONS;
@@ -89,6 +93,9 @@ export function SnapshotsTab({ catalogId, table, focusedId, onShowHistory, onOpe
     <div className="tab-content snapshot-list">
       {focusedId === undefined && (
         <>
+          {table.format_version <= 2 && table.snapshots.length > 1 && (
+            <SnapshotCompare key={scope} catalogId={catalogId} table={table} />
+          )}
           <SnapshotTrends snapshots={table.snapshots} />
           <FileSizeChart catalogId={catalogId} table={table} />
         </>

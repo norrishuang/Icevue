@@ -24,3 +24,11 @@ class SnapshotComparisonError(RuntimeError):
 class SmallFilesNotFoundError(RuntimeError):
     """The requested snapshot or partition is unavailable for diagnosis."""
 
+
+class MetadataVersionNotFoundError(RuntimeError):
+    """The requested metadata version is unavailable."""
+
+
+class MetadataComparisonError(RuntimeError):
+    """The requested metadata versions cannot be compared."""
+

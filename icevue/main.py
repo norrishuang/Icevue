@@ -1,9 +1,11 @@
 """FastAPI entry point for Icevue."""
 
+from asyncio import Semaphore
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -14,6 +16,8 @@ from icevue.config import Settings, get_settings
 from icevue.errors import (
     CatalogConfigurationError,
     CatalogConnectionError,
+    MetadataComparisonError,
+    MetadataVersionNotFoundError,
     SmallFilesNotFoundError,
     SnapshotChangesNotFoundError,
     SnapshotComparisonError,
@@ -26,11 +30,14 @@ from icevue.models import (
     CatalogTree,
     CatalogView,
     FileSizeDistribution,
+    MetadataChanges,
     PartitionPage,
     SmallFileSort,
     SmallFilesPage,
     SnapshotChangesPage,
     TableDetail,
+    TableHealth,
+    TableInspection,
 )
 from icevue.small_files import DEFAULT_SMALL_FILE_THRESHOLD
 
@@ -38,6 +45,7 @@ from icevue.small_files import DEFAULT_SMALL_FILE_THRESHOLD
 def create_app(settings: Settings | None = None) -> FastAPI:
     runtime_settings = settings or get_settings()
     store = CatalogStore(runtime_settings)
+    inspection_slots = Semaphore(3)
     app = FastAPI(
         title="Icevue API",
         description="Read-only Iceberg metadata and local catalog configuration API.",
@@ -148,6 +156,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> TableDetail:
         return catalog.table(namespace, name)
 
+    @app.get("/api/v1/metadata-changes", response_model=MetadataChanges)
+    def metadata_changes(
+        namespace: Annotated[str, Query(min_length=1)],
+        name: Annotated[str, Query(min_length=1)],
+        version_id: Annotated[str, Query(min_length=1, max_length=64)],
+        catalog: Annotated[CatalogService, Depends(catalog_service)],
+    ) -> MetadataChanges:
+        try:
+            return catalog.metadata_changes(namespace, name, version_id)
+        except MetadataVersionNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except MetadataComparisonError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
     @app.get("/api/v1/partitions", response_model=PartitionPage)
     async def partitions(
         namespace: Annotated[str, Query(min_length=1)],
@@ -166,6 +188,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         catalog: Annotated[CatalogService, Depends(catalog_service)],
     ) -> FileSizeDistribution:
         return catalog.file_sizes(namespace, name)
+
+    @app.get("/api/v1/catalog-inspection", response_model=TableInspection)
+    async def inspect_catalog_table(
+        namespace: Annotated[str, Query(min_length=1)],
+        name: Annotated[str, Query(min_length=1)],
+        catalog: Annotated[CatalogService, Depends(catalog_service)],
+    ) -> TableInspection:
+        async with inspection_slots:
+            return await run_in_threadpool(catalog.inspect_table, namespace, name)
+
+    @app.get("/api/v1/table-health", response_model=TableHealth)
+    def table_health(
+        namespace: Annotated[str, Query(min_length=1)],
+        name: Annotated[str, Query(min_length=1)],
+        snapshot_id: Annotated[int, Query(ge=-(2**63), le=2**63 - 1)],
+        catalog: Annotated[CatalogService, Depends(catalog_service)],
+    ) -> TableHealth:
+        try:
+            return catalog.table_health(namespace, name, snapshot_id)
+        except SmallFilesNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/api/v1/small-files", response_model=SmallFilesPage)
     def small_files(
@@ -195,10 +238,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         page: Annotated[int, Query(ge=1)] = 1,
         page_size: Annotated[int, Query(ge=1, le=100)] = 25,
         partition: Annotated[int | None, Query(ge=0)] = None,
+        base_snapshot_id: Annotated[int | None, Query(ge=-(2**63), le=2**63 - 1)] = None,
     ) -> SnapshotChangesPage:
         try:
             return catalog.snapshot_changes(
-                namespace, name, snapshot_id, page, page_size, partition
+                namespace, name, snapshot_id, page, page_size, partition, base_snapshot_id
             )
         except SnapshotChangesNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc

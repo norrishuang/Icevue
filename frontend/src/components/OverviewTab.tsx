@@ -11,18 +11,22 @@ import type { TableDetail } from "../types";
 import { formatBytes, formatCompact, formatDate, formatNumber } from "../format";
 import { CopyValue, EmptyState } from "./Common";
 import { SnapshotReferences } from "./SnapshotReferences";
+import { TableHealthPanel } from "./TableHealthPanel";
+import { snapshotId } from "../snapshots";
 
 function latestSummary(table: TableDetail): Record<string, string> {
   return table.snapshots.find((snapshot) => snapshot.current)?.summary ?? {};
 }
 
-export function OverviewTab({ table, onOpenSnapshot }: {
+export function OverviewTab({ catalogId, table, onOpenSnapshot }: {
+  catalogId: string;
   table: TableDetail;
-  onOpenSnapshot: (id: string) => void;
+  onOpenSnapshot: (id: string, showFileChanges?: boolean) => void;
 }) {
   const summary = latestSummary(table);
   const currentSpec = table.partition_specs.find((spec) => spec.current);
   const currentSort = table.sort_orders.find((order) => order.current);
+  const current = table.snapshots.find((snapshot) => snapshot.current);
 
   return (
     <div className="tab-content overview">
@@ -50,6 +54,12 @@ export function OverviewTab({ table, onOpenSnapshot }: {
       </section>
 
       <div className="overview-grid">
+        <TableHealthPanel
+          key={JSON.stringify([catalogId, table.namespace, table.name, current && snapshotId(current)])}
+          catalogId={catalogId}
+          table={table}
+          onOpenSnapshot={onOpenSnapshot}
+        />
         <section className="panel overview-grid__wide">
           <header className="panel__header">
             <div>

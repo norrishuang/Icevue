@@ -54,6 +54,7 @@ def test_histogram_and_diagnosis_reuse_snapshot_manifest_reads(monkeypatch):
             schemas=[schema],
             table_uuid=uuid4(),
             properties={},
+            last_updated_ms=1_000,
         )
     )
     source.io = object()
@@ -100,14 +101,38 @@ def test_histogram_and_diagnosis_reuse_snapshot_manifest_reads(monkeypatch):
     assert histogram.snapshot_id_text == str(snapshot_id)
     assert histogram.data_file_count == histogram.delete_file_count == 1
 
+    health = service.table_health("analytics", "events", snapshot_id)
+    assert health.snapshot_id == str(snapshot_id)
+    assert health.small_file_count == health.data_file_count == health.manifest_count == 1
+    assert health.delete_file_count == 1
+    assert health.delete_file_bytes == 1024
+
     (partition,) = service.small_files(
         "analytics", "events", snapshot_id, 2048, "count", 1, 25, None
     ).partitions
     assert partition.values == {"day": "1970-01-02"}
     assert partition.small_file_count == 1
+    assert health.top_partition == partition
     page = service.small_files(
         "analytics", "events", snapshot_id, 2048, "ratio", 1, 25, partition.index
     )
     assert [file.path for file in page.files] == ["s3://warehouse/live.parquet"]
+    catalog.load_table.reset_mock()
+    inspection = service.inspect_table("analytics", "events")
+    assert inspection.last_updated_ms == 1_000
+    assert inspection.health == health
+    catalog.load_table.assert_called_once_with(("analytics", "events"))
     snapshot.manifests.assert_called_once_with(source.io)
     manifest.fetch_manifest_entry.assert_called_once_with(source.io, discard_deleted=True)
+
+    snapshot.manifest_list = "unreadable.avro"
+    snapshot.manifests.side_effect = OSError("Object storage failure")
+    partial = service.inspect_table("analytics", "events")
+    assert partial.last_updated_ms == 1_000
+    assert partial.health is None
+    assert partial.error == "Unable to read Iceberg file size metadata"
+
+    source.metadata.current_snapshot = lambda: None
+    empty = service.inspect_table("analytics", "events")
+    assert empty.last_updated_ms == 1_000
+    assert empty.health is None and empty.error is None

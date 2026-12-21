@@ -193,6 +193,27 @@ class SnapshotLogEntry(BaseModel):
     timestamp_ms: int
 
 
+class MetadataVersion(BaseModel):
+    id: str
+    timestamp_ms: int
+    current: bool = False
+
+
+class MetadataConfiguration(BaseModel):
+    format_version: int
+    schema_version: SchemaVersion | None
+    partition_spec: PartitionSpec | None
+    sort_order: SortOrder | None
+    properties: dict[str, str]
+
+
+class MetadataChanges(BaseModel):
+    before_version: MetadataVersion
+    after_version: MetadataVersion
+    before: MetadataConfiguration
+    after: MetadataConfiguration
+
+
 class SnapshotFileChange(BaseModel):
     path: str
     change: Literal["added", "removed"]
@@ -219,6 +240,7 @@ class SnapshotPartitionChange(BaseModel):
 class SnapshotChangesPage(BaseModel):
     snapshot_id: str
     parent_snapshot_id: str | None
+    base_snapshot_id: str | None
     partition_count: int
     added: SnapshotChangeCounts
     removed: SnapshotChangeCounts
@@ -248,6 +270,7 @@ class TableDetail(BaseModel):
     sort_orders: list[SortOrder]
     snapshots: list[SnapshotInfo]
     snapshot_log: list[SnapshotLogEntry] = Field(default_factory=list)
+    metadata_versions: list[MetadataVersion] = Field(default_factory=list)
     properties: dict[str, str]
     refs: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
@@ -292,6 +315,23 @@ class SmallFilePartition(BaseModel):
     data_file_count: int
     small_file_count: int
     total_bytes: int
+
+
+class TableHealth(BaseModel):
+    snapshot_id: str
+    threshold_bytes: int
+    data_file_count: int
+    small_file_count: int
+    delete_file_count: int
+    delete_file_bytes: int
+    manifest_count: int
+    top_partition: SmallFilePartition | None = None
+
+
+class TableInspection(BaseModel):
+    last_updated_ms: int | None
+    health: TableHealth | None = None
+    error: str | None = None
 
 
 class SmallFile(BaseModel):

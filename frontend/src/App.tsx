@@ -16,6 +16,7 @@ import {
 import { getCatalog, getCatalogs, getTable } from "./api";
 import { CatalogManager } from "./components/CatalogManager";
 import { CatalogSidebar } from "./components/CatalogSidebar";
+import { CatalogInspection } from "./components/CatalogInspection";
 import { BrandMark } from "./components/BrandMark";
 import { ErrorState, LoadingState } from "./components/Common";
 import { CompareTab } from "./components/CompareTab";
@@ -46,8 +47,9 @@ const tabs = [
 ];
 
 interface TableView {
-  id: TabId;
+  id: TabId | "inspection";
   snapshotId?: string;
+  showFileChanges?: boolean;
   schemaId?: number;
   comparison?: SchemaVersionPair;
 }
@@ -67,6 +69,8 @@ export default function App() {
   const [table, setTable] = useState<TableDetail | null>(null);
   const [view, setView] = useState<TableView>({ id: "overview" });
   const activeTab = view.id;
+  const inspecting = activeTab === "inspection";
+  const [hasOpenedInspection, setHasOpenedInspection] = useState(false);
   const viewRef = useRef<HTMLElement>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
@@ -86,6 +90,7 @@ export default function App() {
     setCatalogError("");
     setTableError("");
     setView({ id: "overview" });
+    setHasOpenedInspection(false);
   }, []);
 
   const syncCatalogs = useCallback(
@@ -165,13 +170,13 @@ export default function App() {
 
   useEffect(() => {
     viewRef.current?.scrollTo({ top: 0, left: 0 });
-    if (view.snapshotId !== undefined || view.schemaId !== undefined) {
+    if (view.id === "inspection" || view.snapshotId !== undefined || view.schemaId !== undefined) {
       viewRef.current?.focus({ preventScroll: true });
     }
   }, [view]);
 
-  function openSnapshot(snapshotId: string) {
-    setView({ id: "snapshots", snapshotId });
+  function openSnapshot(snapshotId: string, showFileChanges = false) {
+    setView({ id: "snapshots", snapshotId, showFileChanges });
   }
 
   function openSchema(schemaId: number) {
@@ -241,13 +246,19 @@ export default function App() {
         catalog={catalog}
         catalogs={catalogs}
         activeCatalogId={activeCatalogId}
-        selected={selected}
+        selected={inspecting ? null : selected}
         open={sidebarOpen}
         refreshing={refreshing}
         onClose={() => setSidebarOpen(false)}
         onRefresh={loadCatalog}
         onCatalogChange={activateCatalog}
         onManageCatalogs={() => setManagerOpen(true)}
+        onInspectCatalog={() => {
+          setHasOpenedInspection(true);
+          setView({ id: "inspection" });
+          setSidebarOpen(false);
+        }}
+        inspecting={inspecting}
         onSelect={(next) => {
           setSelected(next);
           setView({ id: "overview" });
@@ -263,7 +274,7 @@ export default function App() {
           </button>
           <div className="breadcrumb">
             <span>{catalog.catalog.name}</span>
-            {selected && (
+            {inspecting ? <><i>/</i><strong>Inspection</strong></> : selected && (
               <>
                 <i>/</i>
                 <span>{selected.namespace}</span>
@@ -279,14 +290,24 @@ export default function App() {
           <button
             className="icon-button"
             onClick={() => setTableReload((value) => value + 1)}
-            disabled={!selected}
+            disabled={!selected || inspecting}
             title="Refresh table"
           >
             <RefreshCw size={16} />
           </button>
         </header>
 
-        {!selected ? (
+        {hasOpenedInspection && (
+          <section className={inspecting ? "view" : undefined} hidden={!inspecting}
+            ref={inspecting ? viewRef : undefined} tabIndex={-1}>
+            <CatalogInspection key={activeCatalogId} catalog={catalog} catalogId={activeCatalogId}
+              onOpenTable={(next) => {
+                setSelected({ ...next });
+                setView({ id: "overview" });
+              }} />
+          </section>
+        )}
+        {!inspecting && (!selected ? (
           <ErrorState title="Catalog is empty" message="No Iceberg tables were found." />
         ) : tableError ? (
           <ErrorState
@@ -344,7 +365,9 @@ export default function App() {
             </nav>
 
             <section className="view" ref={viewRef} tabIndex={-1}>
-              {activeTab === "overview" && <OverviewTab table={table} onOpenSnapshot={openSnapshot} />}
+              {activeTab === "overview" && (
+                <OverviewTab catalogId={activeCatalogId} table={table} onOpenSnapshot={openSnapshot} />
+              )}
               {activeTab === "schema" && (
                 <SchemaTab
                   key={JSON.stringify([view.schemaId, view.comparison])}
@@ -362,15 +385,18 @@ export default function App() {
               )}
               {activeTab === "snapshots" && (
                 <SnapshotsTab
+                  key={view.snapshotId ?? "history"}
                   catalogId={activeCatalogId}
                   table={table}
                   focusedId={view.snapshotId}
+                  showFileChanges={view.showFileChanges}
                   onShowHistory={() => setView({ id: "snapshots" })}
                   onOpenSchema={openSchema}
                 />
               )}
               {activeTab === "timeline" && (
                 <TimelineTab
+                  catalogId={activeCatalogId}
                   table={table}
                   onOpenSnapshot={openSnapshot}
                   onOpenSchema={openSchema}
@@ -389,7 +415,7 @@ export default function App() {
               )}
             </section>
           </>
-        )}
+        ))}
       </main>
       <CatalogManager
         open={managerOpen}

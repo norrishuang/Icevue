@@ -5,12 +5,21 @@ from __future__ import annotations
 import random
 from datetime import UTC, datetime
 
-from icevue.errors import SmallFilesNotFoundError, SnapshotChangesNotFoundError, TableNotFoundError
+from icevue.errors import (
+    MetadataComparisonError,
+    MetadataVersionNotFoundError,
+    SmallFilesNotFoundError,
+    SnapshotChangesNotFoundError,
+    TableNotFoundError,
+)
 from icevue.file_sizes import MIB, resolve_target_file_size
 from icevue.models import (
     CatalogStatus,
     CatalogTree,
     FileSizeDistribution,
+    MetadataChanges,
+    MetadataConfiguration,
+    MetadataVersion,
     NamespaceNode,
     PartitionField,
     PartitionPage,
@@ -26,8 +35,11 @@ from icevue.models import (
     SortField,
     SortOrder,
     TableDetail,
+    TableHealth,
+    TableInspection,
     TableRef,
 )
+from icevue.partition_values import PartitionKey
 from icevue.small_files import DataFileSize, FileSizeIndex
 from icevue.snapshot_changes import SnapshotChanges
 
@@ -253,6 +265,11 @@ class DemoCatalogService:
                 )
             ],
             snapshots=snapshots,
+            metadata_versions=[
+                MetadataVersion(id="demo-initial", timestamp_ms=snapshots[-1].timestamp_ms),
+                MetadataVersion(id="demo-schema", timestamp_ms=now_ms - 129_600_000),
+                MetadataVersion(id="demo-current", timestamp_ms=now_ms, current=True),
+            ],
             snapshot_log=[
                 SnapshotLogEntry(
                     snapshot_id=snapshots[2].snapshot_id_text,
@@ -294,40 +311,100 @@ class DemoCatalogService:
             },
         )
 
+    def metadata_changes(self, namespace: str, name: str, version_id: str) -> MetadataChanges:
+        if TableRef(namespace=namespace, name=name) not in TABLES:
+            raise TableNotFoundError(f"Table {namespace}.{name} was not found")
+        table = self.table(namespace, name)
+        versions = table.metadata_versions
+        index = next((index for index, item in enumerate(versions) if item.id == version_id), None)
+        if index is None:
+            raise MetadataVersionNotFoundError("Metadata version is no longer retained")
+        if index == 0:
+            raise MetadataComparisonError("No earlier retained metadata version is available")
+
+        def configuration(position: int) -> MetadataConfiguration:
+            current = versions[position].current
+            spec, = table.partition_specs
+            order, = table.sort_orders
+            properties = dict(table.properties)
+            if not current:
+                properties["write.target-file-size-bytes"] = "268435456"
+                if spec.fields:
+                    spec = spec.model_copy(update={"spec_id": 0, "fields": spec.fields[:1]})
+                order = order.model_copy(update={"order_id": 0, "fields": []})
+            return MetadataConfiguration(
+                format_version=table.format_version,
+                schema_version=table.schemas[0 if position == 0 else 1],
+                partition_spec=spec,
+                sort_order=order,
+                properties=properties,
+            )
+
+        return MetadataChanges(
+            before_version=versions[index - 1],
+            after_version=versions[index],
+            before=configuration(index - 1),
+            after=configuration(index),
+        )
+
     def snapshot_changes(
         self, namespace: str, name: str, snapshot_id: int,
         page: int, page_size: int, partition: int | None,
+        base_snapshot_id: int | None = None,
     ) -> SnapshotChangesPage:
         if TableRef(namespace=namespace, name=name) not in TABLES:
             raise TableNotFoundError(f"Table {namespace}.{name} was not found")
         table = self.table(namespace, name)
-        snapshot = next((item for item in table.snapshots if item.snapshot_id == snapshot_id), None)
+        snapshots = {item.snapshot_id: item for item in table.snapshots}
+        snapshot = snapshots.get(snapshot_id)
         if snapshot is None:
             raise SnapshotChangesNotFoundError(f"Snapshot {snapshot_id} is no longer retained")
 
+        base_id = snapshot.parent_snapshot_id if base_snapshot_id is None else base_snapshot_id
+        if base_id is not None and base_id not in snapshots:
+            raise SnapshotChangesNotFoundError(f"Base snapshot {base_id} is no longer retained")
+
+        before = self._snapshot_files(table, base_id) if base_id is not None else {}
+        after = self._snapshot_files(table, snapshot_id)
+        changes = [after[path] for path in after.keys() - before.keys()]
+        for path in before.keys() - after.keys():
+            key, file = before[path]
+            changes.append((key, file.model_copy(update={"change": "removed"})))
+        return SnapshotChanges(
+            snapshot_id, snapshot.parent_snapshot_id, changes, base_id=base_id
+        ).page(page, page_size, partition)
+
+    def _snapshot_files(
+        self, table: TableDetail, snapshot_id: int
+    ) -> dict[str, tuple[PartitionKey, SnapshotFileChange]]:
+        """Replay the demo's linear file history up to the requested snapshot."""
+        live = {}
         spec_id = table.default_spec_id
-        first_snapshot = table.snapshots[-1].snapshot_id
-        changes = []
-        for change, source_id, count in (
-            ("added", snapshot_id, int(snapshot.summary["added-data-files"])),
-            ("removed", first_snapshot, int(snapshot.summary.get("deleted-data-files", "0"))),
-        ):
-            for index in range(count):
+        root_id = table.snapshots[-1].snapshot_id
+
+        def file_path(added_by: int, index: int) -> str:
+            return f"{table.location}/data/{added_by}-{index:04d}.parquet"
+
+        for snapshot in reversed(table.snapshots):
+            added_by = snapshot.snapshot_id
+            for index in range(int(snapshot.summary.get("deleted-data-files", "0"))):
+                del live[file_path(root_id, index)]
+            for index in range(int(snapshot.summary["added-data-files"])):
                 event_type = ("checkout", "purchase")[index % 2]
                 values = (
                     (("event_date", "2026-07-29"), ("event_type", event_type)) if spec_id else ()
                 )
-                file = SnapshotFileChange(
-                    path=f"{table.location}/data/{source_id}-{index:04d}.parquet",
-                    change=change,
+                path = file_path(added_by, index)
+                live[path] = ((spec_id, values), SnapshotFileChange(
+                    path=path,
+                    change="added",
                     content="data",
-                    size_bytes=(85 if source_id == first_snapshot + 1 else 22) * MIB,
+                    size_bytes=(85 if added_by == root_id + 1 else 22) * MIB,
                     record_count=130_000,
-                )
-                changes.append(((spec_id, values), file))
-        return SnapshotChanges(snapshot_id, snapshot.parent_snapshot_id, changes).page(
-            page, page_size, partition
-        )
+                ))
+            if added_by == snapshot_id:
+                break
+        return live
 
     def partitions(
         self,
@@ -363,6 +440,25 @@ class DemoCatalogService:
         self, namespace: str, name: str, snapshot_id: int, threshold: int, sort: SmallFileSort,
         page: int, page_size: int, partition: int | None,
     ) -> SmallFilesPage:
+        index = self._retained_file_size_index(namespace, name, snapshot_id)
+        return index.page(threshold, sort, page, page_size, partition)
+
+    def table_health(self, namespace: str, name: str, snapshot_id: int) -> TableHealth:
+        return self._retained_file_size_index(namespace, name, snapshot_id).health()
+
+    def inspect_table(self, namespace: str, name: str) -> TableInspection:
+        if TableRef(namespace=namespace, name=name) not in TABLES:
+            raise TableNotFoundError(f"Table {namespace}.{name} was not found")
+        table = self.table(namespace, name)
+        snapshot = next((item for item in table.snapshots if item.current), None)
+        return TableInspection(
+            last_updated_ms=table.last_updated_ms,
+            health=self._file_size_index(table, snapshot).health() if snapshot else None,
+        )
+
+    def _retained_file_size_index(
+        self, namespace: str, name: str, snapshot_id: int
+    ) -> FileSizeIndex:
         if TableRef(namespace=namespace, name=name) not in TABLES:
             raise TableNotFoundError(f"Table {namespace}.{name} was not found")
         detail = self.table(namespace, name)
@@ -371,8 +467,7 @@ class DemoCatalogService:
         )
         if snapshot is None:
             raise SmallFilesNotFoundError(f"Snapshot {snapshot_id} is no longer retained")
-        index = self._file_size_index(detail, snapshot)
-        return index.page(threshold, sort, page, page_size, partition)
+        return self._file_size_index(detail, snapshot)
 
     def _file_size_index(self, detail: TableDetail, snapshot: SnapshotInfo) -> FileSizeIndex:
         """Give streaming and compacted partitions distinct file size distributions."""
@@ -395,4 +490,7 @@ class DemoCatalogService:
             path = f"{detail.location}/data/{snapshot.snapshot_id}-{index:04d}.parquet"
             files.append(((spec_id, values), DataFileSize(path, size, size // 170)))
         delete_count = 3 if spec_id else 0
-        return FileSizeIndex(snapshot.snapshot_id, [(files, delete_count, delete_count * 48_000)])
+        manifests = [(files[start : start + 150], 0, 0) for start in range(0, len(files), 150)]
+        if delete_count:
+            manifests.append(([], delete_count, delete_count * 48_000))
+        return FileSizeIndex(snapshot.snapshot_id, manifests)

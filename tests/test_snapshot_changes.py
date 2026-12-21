@@ -100,6 +100,8 @@ def test_snapshot_change_reads_only_unshared_manifests_and_reuses_pages():
     first = cache.compare(table, SNAPSHOT_ID).page(1, 1, None)
     assert first.snapshot_id == str(SNAPSHOT_ID)
     assert first.parent_snapshot_id == str(PARENT_ID)
+    assert first.base_snapshot_id == str(PARENT_ID)
+    assert cache.compare(table, SNAPSHOT_ID, PARENT_ID).page(1, 1, None) == first
     assert first.partition_count == first.total == 2
     assert first.added.data_files == 1
     assert first.added.data_bytes == 2048
@@ -157,3 +159,35 @@ def test_root_snapshot_read_failure_can_be_retried():
         changes.page(1, 25, 42)
     with pytest.raises(SnapshotChangesNotFoundError, match="no longer retained"):
         cache.compare(table, 10)
+
+
+def test_explicit_comparison_between_diverged_snapshots_is_directional():
+    shared = manifest("shared.avro", entry("shared.parquet"))
+    left = manifest("left.avro", entry("left.parquet", size=2048))
+    right = manifest(
+        "right.avro", entry("right.parquet", content=DataFileContent.EQUALITY_DELETES)
+    )
+    expired_parent = 42
+    table, snapshots = table_fixture([shared, left], [shared, right], parent_id=expired_parent)
+    cache = SnapshotChangesCache()
+
+    same = cache.compare(table, SNAPSHOT_ID, SNAPSHOT_ID).page(1, 25, None)
+    assert same.partition_count == 0
+    snapshots[SNAPSHOT_ID].manifests.assert_not_called()
+
+    forward = cache.compare(table, SNAPSHOT_ID, PARENT_ID).page(1, 25, None)
+    assert forward.parent_snapshot_id == str(expired_parent)
+    assert forward.base_snapshot_id == str(PARENT_ID)
+    assert forward.added.delete_files == 1
+    assert forward.removed.data_bytes == 2048
+    assert cache.compare(table, SNAPSHOT_ID, PARENT_ID).page(1, 25, 0).total == 2
+    left.fetch_manifest_entry.assert_called_once()
+    right.fetch_manifest_entry.assert_called_once()
+
+    reverse = cache.compare(table, PARENT_ID, SNAPSHOT_ID).page(1, 25, None)
+    assert reverse.added == forward.removed
+    assert reverse.removed == forward.added
+    shared.fetch_manifest_entry.assert_not_called()
+
+    with pytest.raises(SnapshotChangesNotFoundError, match="Base snapshot 42"):
+        cache.compare(table, SNAPSHOT_ID, expired_parent)
