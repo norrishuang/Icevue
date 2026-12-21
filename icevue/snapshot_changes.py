@@ -27,7 +27,7 @@ from icevue.models import (
 from icevue.partition_values import PartitionKey, PartitionLabels
 from icevue.read_cache import MetadataReadCache
 
-CacheKey = tuple[UUID, int, str, str | None]
+CacheKey = tuple[UUID, int, str, int | None, str | None]
 
 CONTENT_NAMES = {
     DataFileContent.DATA: "data",
@@ -63,10 +63,10 @@ def _live_files(
 
 
 def _manifest_changes(
-    table: Table, snapshot: Snapshot, parent: Snapshot | None
+    table: Table, snapshot: Snapshot, base: Snapshot | None
 ) -> Iterator[tuple[PartitionKey, SnapshotFileChange]]:
     before_manifests = (
-        {item.manifest_path: item for item in parent.manifests(table.io)} if parent else {}
+        {item.manifest_path: item for item in base.manifests(table.io)} if base else {}
     )
     after_manifests = {item.manifest_path: item for item in snapshot.manifests(table.io)}
     # A manifest reused by both snapshots has the same live entries in both.
@@ -108,9 +108,12 @@ class SnapshotChanges:
         snapshot_id: int,
         parent_id: int | None,
         changes: Iterable[tuple[PartitionKey, SnapshotFileChange]],
+        *,
+        base_id: int | None,
     ):
         self.snapshot_id = str(snapshot_id)
         self.parent_id = str(parent_id) if parent_id is not None else None
+        self.base_id = str(base_id) if base_id is not None else None
         self.totals = {"added": SnapshotChangeCounts(), "removed": SnapshotChangeCounts()}
         grouped = defaultdict(list)
         for partition, file in changes:
@@ -148,6 +151,7 @@ class SnapshotChanges:
         result = SnapshotChangesPage(
             snapshot_id=self.snapshot_id,
             parent_snapshot_id=self.parent_id,
+            base_snapshot_id=self.base_id,
             partition_count=len(self.partitions),
             added=self.totals["added"],
             removed=self.totals["removed"],
@@ -174,7 +178,9 @@ class SnapshotChangesCache:
             max_entries, max_files, lambda changes: changes.file_count
         )
 
-    def compare(self, table: Table, snapshot_id: int) -> SnapshotChanges:
+    def compare(
+        self, table: Table, snapshot_id: int, base_snapshot_id: int | None = None
+    ) -> SnapshotChanges:
         snapshot = table.snapshot_by_id(snapshot_id)
         if snapshot is None:
             raise SnapshotChangesNotFoundError(f"Snapshot {snapshot_id} is no longer retained")
@@ -184,22 +190,25 @@ class SnapshotChangesCache:
             )
 
         parent_id = snapshot.parent_snapshot_id
-        parent = table.snapshot_by_id(parent_id) if parent_id is not None else None
-        if parent_id is not None and parent is None:
-            raise SnapshotComparisonError(f"Parent snapshot {parent_id} is no longer retained")
+        base_id = parent_id if base_snapshot_id is None else base_snapshot_id
+        base = table.snapshot_by_id(base_id) if base_id is not None else None
+        if base_id is not None and base is None:
+            if base_snapshot_id is None:
+                raise SnapshotComparisonError(f"Parent snapshot {base_id} is no longer retained")
+            raise SnapshotChangesNotFoundError(f"Base snapshot {base_id} is no longer retained")
 
         key = (
             table.metadata.table_uuid,
             snapshot.snapshot_id,
             snapshot.manifest_list,
-            parent.manifest_list if parent else None,
+            base_id,
+            base.manifest_list if base else None,
         )
 
         def read() -> SnapshotChanges:
             try:
-                return SnapshotChanges(
-                    snapshot_id, parent_id, _manifest_changes(table, snapshot, parent)
-                )
+                changes = () if base_id == snapshot_id else _manifest_changes(table, snapshot, base)
+                return SnapshotChanges(snapshot_id, parent_id, changes, base_id=base_id)
             except Exception as exc:
                 raise CatalogConnectionError(
                     "Unable to read the Iceberg manifest metadata needed for this comparison"

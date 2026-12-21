@@ -5,11 +5,14 @@ import type {
   CatalogTestResult,
   CatalogTree,
   FileSizeDistribution,
+  MetadataChanges,
   PartitionPage,
   SmallFileSort,
   SmallFilesPage,
   SnapshotChangesPage,
   TableDetail,
+  TableHealth,
+  TableInspection,
   TableRef,
 } from "./types";
 
@@ -111,6 +114,17 @@ export function getTable(
   });
 }
 
+export function getMetadataChanges(
+  catalogId: string,
+  table: TableRef,
+  versionId: string,
+  signal?: AbortSignal,
+): Promise<MetadataChanges> {
+  const params = new URLSearchParams(tableQuery(catalogId, table));
+  params.set("version_id", versionId);
+  return request<MetadataChanges>(`/api/v1/metadata-changes?${params}`, { signal });
+}
+
 export function getPartitions(
   catalogId: string,
   table: TableRef,
@@ -140,6 +154,25 @@ export function getFileSizes(
   });
 }
 
+export function getTableHealth(
+  catalogId: string,
+  table: TableRef,
+  snapshotId: string,
+  signal?: AbortSignal,
+): Promise<TableHealth> {
+  const params = new URLSearchParams(tableQuery(catalogId, table));
+  params.set("snapshot_id", snapshotId);
+  return request<TableHealth>(`/api/v1/table-health?${params}`, { signal });
+}
+
+export function inspectTable(
+  catalogId: string,
+  table: TableRef,
+  signal?: AbortSignal,
+): Promise<TableInspection> {
+  return request<TableInspection>(`/api/v1/catalog-inspection?${tableQuery(catalogId, table)}`, { signal });
+}
+
 export function getSmallFiles(
   catalogId: string,
   table: TableRef,
@@ -166,9 +199,11 @@ export function getSnapshotChanges(
   page: number,
   partition: number | null,
   signal?: AbortSignal,
+  baseSnapshotId?: string,
 ): Promise<SnapshotChangesPage> {
   const params = new URLSearchParams(tableQuery(catalogId, table));
   params.set("snapshot_id", snapshotId);
+  if (baseSnapshotId !== undefined) params.set("base_snapshot_id", baseSnapshotId);
   params.set("page", String(page));
   if (partition !== null) params.set("partition", String(partition));
   return request<SnapshotChangesPage>(`/api/v1/snapshot-changes?${params}`, { signal });

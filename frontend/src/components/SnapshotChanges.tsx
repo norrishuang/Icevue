@@ -18,10 +18,12 @@ export function SnapshotChanges({
   catalogId,
   table,
   snapshotId,
+  baseSnapshotId,
 }: {
   catalogId: string;
   table: TableRef;
   snapshotId: string;
+  baseSnapshotId?: string;
 }) {
   const [partitionPage, setPartitionPage] = useState(1);
   const [filePage, setFilePage] = useState(1);
@@ -35,7 +37,9 @@ export function SnapshotChanges({
 
   useEffect(() => {
     const controller = new AbortController();
-    getSnapshotChanges(catalogId, { namespace, name }, snapshotId, page, partition, controller.signal)
+    getSnapshotChanges(
+      catalogId, { namespace, name }, snapshotId, page, partition, controller.signal, baseSnapshotId,
+    )
       .then((result) => {
         if (!controller.signal.aborted) setData(result);
       })
@@ -47,7 +51,7 @@ export function SnapshotChanges({
         });
       });
     return () => controller.abort();
-  }, [catalogId, namespace, name, snapshotId, page, partition, retry]);
+  }, [catalogId, namespace, name, snapshotId, baseSnapshotId, page, partition, retry]);
 
   function navigate(action: () => void) {
     setData(null);
@@ -73,7 +77,9 @@ export function SnapshotChanges({
       {data && (
         <>
           <p className="muted">
-            {data.parent_snapshot_id === null
+            {baseSnapshotId !== undefined ? (
+              <>Net file changes from <code>{data.base_snapshot_id}</code> to <code>{data.snapshot_id}</code></>
+            ) : data.parent_snapshot_id === null
               ? "First snapshot · compared with an empty table"
               : <>Compared with parent snapshot <code>{data.parent_snapshot_id}</code></>}
           </p>

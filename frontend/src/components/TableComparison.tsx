@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { displayFieldPath, schemaFields } from "../schemaFields";
-import type { SchemaVersion, TableDetail } from "../types";
+import type { MetadataConfiguration, TableDetail } from "../types";
 import { EmptyState } from "./Common";
 import { SchemaComparison } from "./SchemaComparison";
 
@@ -56,21 +56,25 @@ function ComparisonRows({ title, rows, showMatches, empty }: {
   );
 }
 
-function layout(table: TableDetail, schema?: SchemaVersion) {
-  const paths = new Map(schemaFields(schema?.fields ?? []).map(({ field, path }) =>
+function layout(table: MetadataConfiguration, sameTable: boolean) {
+  const paths = new Map(schemaFields(table.schema_version?.fields ?? []).map(({ field, path }) =>
     [field.id, displayFieldPath(path)] as const,
   ));
   const column = (id: number) => paths.get(id) ?? `Unresolved source (field ID ${id})`;
-  const spec = table.partition_specs.find((item) => item.spec_id === table.default_spec_id);
-  const order = table.sort_orders.find((item) => item.order_id === table.default_sort_order_id);
+  const spec = table.partition_spec;
+  const order = table.sort_order;
 
   return {
     partitions: spec?.fields.map((field) => ({
-      value: `${displayFieldPath([field.name])} ← ${field.transform}(${column(field.source_id)})`,
+      value: `${displayFieldPath([field.name])} ← ${field.transform}(${column(field.source_id)})${
+        sameTable ? ` · partition field ${field.field_id}, source field ${field.source_id}` : ""
+      }`,
       unresolved: !paths.has(field.source_id),
     })),
     sort: order?.fields.map((field) => ({
-      value: `${field.transform}(${column(field.source_id)}) · ${field.direction} · ${field.null_order}`,
+      value: `${field.transform}(${column(field.source_id)}) · ${field.direction} · ${field.null_order}${
+        sameTable ? ` · source field ${field.source_id}` : ""
+      }`,
       unresolved: !paths.has(field.source_id),
     })),
   };
@@ -82,10 +86,10 @@ function byPosition(left: Definition[], right: Definition[]): ComparisonRow[] {
   }));
 }
 
-function propertyRows(source: TableDetail, target: TableDetail): ComparisonRow[] {
+function propertyRows(source: MetadataConfiguration, target: MetadataConfiguration): ComparisonRow[] {
   const keys = [...new Set([...Object.keys(source.properties), ...Object.keys(target.properties)])]
     .sort((a, b) => a.localeCompare(b));
-  const property = (table: TableDetail, key: string) =>
+  const property = (table: MetadataConfiguration, key: string) =>
     Object.hasOwn(table.properties, key) ? { value: table.properties[key] } : undefined;
   return [
     {
@@ -97,32 +101,54 @@ function propertyRows(source: TableDetail, target: TableDetail): ComparisonRow[]
   ];
 }
 
+function configuration(table: TableDetail): MetadataConfiguration {
+  return {
+    format_version: table.format_version,
+    schema_version: table.schemas.find((item) => item.schema_id === table.current_schema_id) ?? null,
+    partition_spec: table.partition_specs.find((item) => item.spec_id === table.default_spec_id) ?? null,
+    sort_order: table.sort_orders.find((item) => item.order_id === table.default_sort_order_id) ?? null,
+    properties: table.properties,
+  };
+}
+
 export function TableComparison({ source, target, sourceCatalog, targetCatalog }: {
   source: TableDetail;
   target: TableDetail;
   sourceCatalog: string;
   targetCatalog: string;
 }) {
-  const [showMatches, setShowMatches] = useState(false);
-  const from = source.schemas.find((item) => item.schema_id === source.current_schema_id);
-  const to = target.schemas.find((item) => item.schema_id === target.current_schema_id);
-  const sourceLayout = useMemo(() => layout(source, from), [source, from]);
-  const targetLayout = useMemo(() => layout(target, to), [target, to]);
-  const properties = useMemo(() => propertyRows(source, target), [source, target]);
-
   return (
     <div className="table-comparison">
       <dl className="comparison-tables">
         <div><dt>Source</dt><dd>{sourceCatalog} / <strong>{source.identifier}</strong></dd></div>
         <div><dt>Target</dt><dd>{targetCatalog} / <strong>{target.identifier}</strong></dd></div>
       </dl>
+      <MetadataComparison source={configuration(source)} target={configuration(target)} />
+    </div>
+  );
+}
+
+export function MetadataComparison({ source, target, sameTable = false }: {
+  source: MetadataConfiguration;
+  target: MetadataConfiguration;
+  sameTable?: boolean;
+}) {
+  const [showMatches, setShowMatches] = useState(false);
+  const sourceLayout = useMemo(() => layout(source, sameTable), [source, sameTable]);
+  const targetLayout = useMemo(() => layout(target, sameTable), [target, sameTable]);
+  const properties = useMemo(() => propertyRows(source, target), [source, target]);
+  const from = source.schema_version;
+  const to = target.schema_version;
+
+  return (
+    <>
       <label className="comparison-checkbox">
         <input type="checkbox" checked={showMatches} onChange={(event) => setShowMatches(event.target.checked)} />
         Show matching values
       </label>
       <section aria-label="Schema comparison">
         <h2>Schema</h2>
-        {from && to ? <SchemaComparison from={from} to={to} match="path" showMatches={showMatches} /> : (
+        {from && to ? <SchemaComparison from={from} to={to} match={sameTable ? "id" : "path"} showMatches={showMatches} /> : (
           <EmptyState title="Schema unavailable" detail="Both tables need a current schema for comparison." />
         )}
       </section>
@@ -149,6 +175,6 @@ export function TableComparison({ source, target, sourceCatalog, targetCatalog }
         <ComparisonRows title="Table properties" showMatches={showMatches} rows={properties}
           empty="Iceberg format versions and stored table properties match." />
       </section>
-    </div>
+    </>
   );
 }

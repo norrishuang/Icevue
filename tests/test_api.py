@@ -61,6 +61,21 @@ def test_catalog_tree_contains_namespaces_and_tables() -> None:
     assert payload["namespaces"][0]["tables"][0]["name"] == "events"
 
 
+def test_catalog_inspection_returns_current_snapshot_health() -> None:
+    table = {"namespace": "analytics", "name": "events"}
+    response = request("/api/v1/catalog-inspection", table)
+    assert response.status_code == 200
+    inspection = response.json()
+    detail = request("/api/v1/table", table).json()
+    assert inspection["last_updated_ms"] == detail["last_updated_ms"]
+    assert inspection["health"]["snapshot_id"] == detail["snapshots"][0]["snapshot_id_text"]
+    assert inspection["health"]["delete_file_count"] == 3
+    assert inspection["error"] is None
+
+    missing = request("/api/v1/catalog-inspection", {**table, "name": "unknown"})
+    assert missing.status_code == 404
+
+
 def test_table_detail_contains_rich_metadata() -> None:
     response = request(
         "/api/v1/table",
@@ -87,6 +102,26 @@ def test_table_detail_contains_rich_metadata() -> None:
     assert payload["properties"]["write.parquet.compression-codec"] == "zstd"
 
 
+def test_demo_compares_retained_metadata_versions() -> None:
+    table = {"namespace": "analytics", "name": "events"}
+    versions = request("/api/v1/table", table).json()["metadata_versions"]
+    assert [entry["id"] for entry in versions] == ["demo-initial", "demo-schema", "demo-current"]
+
+    response = request("/api/v1/metadata-changes", {**table, "version_id": "demo-schema"})
+    assert response.status_code == 200
+    changes = response.json()
+    assert changes["before_version"] == versions[0]
+    assert changes["after_version"] == versions[1]
+    assert changes["before"]["schema_version"]["schema_id"] == 1
+    assert changes["after"]["schema_version"]["schema_id"] == 2
+    assert changes["before"]["properties"] == changes["after"]["properties"]
+
+    response = request("/api/v1/metadata-changes", {**table, "version_id": "demo-initial"})
+    assert response.status_code == 409
+    response = request("/api/v1/metadata-changes", {**table, "version_id": "unknown"})
+    assert response.status_code == 404
+
+
 def test_demo_snapshot_changes_pages_partitions_and_files() -> None:
     params = {"namespace": "analytics", "name": "events", "snapshot_id": "913740415582631"}
     response = request("/api/v1/snapshot-changes", params)
@@ -108,6 +143,24 @@ def test_demo_snapshot_changes_pages_partitions_and_files() -> None:
     missing = request("/api/v1/snapshot-changes", {**params, "snapshot_id": "9223372036854775807"})
     assert missing.status_code == 404
     assert "9223372036854775807" in missing.json()["detail"]
+
+
+def test_demo_compares_non_adjacent_snapshots_by_explicit_base() -> None:
+    base, parent, target = "913740415582630", "913740415582631", "913740415582632"
+    params = {"namespace": "analytics", "name": "events", "snapshot_id": target}
+    response = request("/api/v1/snapshot-changes", {**params, "base_snapshot_id": base})
+    assert response.status_code == 200
+    comparison = response.json()
+    assert comparison["base_snapshot_id"] == base
+    assert comparison["parent_snapshot_id"] == parent
+    assert comparison["added"]["data_files"] == 34
+    assert comparison["removed"]["data_files"] == 57
+
+    response = request(
+        "/api/v1/snapshot-changes", {**params, "base_snapshot_id": "9223372036854775807"}
+    )
+    assert response.status_code == 404
+    assert "Base snapshot 9223372036854775807" in response.json()["detail"]
 
 
 def test_schema_field_preserves_ids_of_nested_collection_fields() -> None:
@@ -197,6 +250,28 @@ def test_small_file_diagnostics_match_histogram_and_validate_requests() -> None:
     invalid_sort = request("/api/v1/small-files", {**params, "sort": "other"})
     assert invalid_sort.status_code == 422
     missing = request("/api/v1/small-files", {**params, "snapshot_id": "9223372036854775807"})
+    assert missing.status_code == 404
+    assert "9223372036854775807" in missing.json()["detail"]
+
+
+def test_table_health_matches_ranked_partitions() -> None:
+    params = {"namespace": "analytics", "name": "events", "snapshot_id": "913740415582632"}
+    response = request("/api/v1/table-health", params)
+    assert response.status_code == 200
+    health = response.json()
+    ranking = request("/api/v1/small-files", {**params, "page_size": 100}).json()
+    assert health["snapshot_id"] == params["snapshot_id"]
+    assert health["threshold_bytes"] == 32 * 1024**2
+    assert health["data_file_count"] == 625
+    assert health["small_file_count"] == sum(
+        item["small_file_count"] for item in ranking["partitions"]
+    )
+    assert health["top_partition"] == ranking["partitions"][0]
+    assert health["delete_file_count"] == 3
+    assert health["delete_file_bytes"] == 144_000
+    assert health["manifest_count"] == 6
+
+    missing = request("/api/v1/table-health", {**params, "snapshot_id": "9223372036854775807"})
     assert missing.status_code == 404
     assert "9223372036854775807" in missing.json()["detail"]
 

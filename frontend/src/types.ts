@@ -131,6 +131,27 @@ export interface SnapshotLogEntry {
   timestamp_ms: number;
 }
 
+export interface MetadataVersion {
+  id: string;
+  timestamp_ms: number;
+  current: boolean;
+}
+
+export interface MetadataConfiguration {
+  format_version: number;
+  schema_version: SchemaVersion | null;
+  partition_spec: PartitionSpec | null;
+  sort_order: SortOrder | null;
+  properties: Record<string, string>;
+}
+
+export interface MetadataChanges {
+  before_version: MetadataVersion;
+  after_version: MetadataVersion;
+  before: MetadataConfiguration;
+  after: MetadataConfiguration;
+}
+
 export interface SchemaVersionPair {
   fromId: number;
   toId: number;
@@ -154,6 +175,7 @@ export interface SnapshotPartitionChange {
 export interface SnapshotChangesPage {
   snapshot_id: string;
   parent_snapshot_id: string | null;
+  base_snapshot_id: string | null;
   partition_count: number;
   added: SnapshotChangeCounts;
   removed: SnapshotChangeCounts;
@@ -189,6 +211,7 @@ export interface TableDetail {
   sort_orders: SortOrder[];
   snapshots: SnapshotInfo[];
   snapshot_log?: SnapshotLogEntry[];
+  metadata_versions?: MetadataVersion[];
   properties: Record<string, string>;
   refs: Record<string, Record<string, unknown>>;
 }
@@ -249,4 +272,21 @@ export interface SmallFilesPage {
   page: number;
   page_size: number;
   total: number;
+}
+
+export interface TableHealth {
+  snapshot_id: string;
+  threshold_bytes: number;
+  data_file_count: number;
+  small_file_count: number;
+  delete_file_count: number;
+  delete_file_bytes: number;
+  manifest_count: number;
+  top_partition: SmallFilePartition | null;
+}
+
+export interface TableInspection {
+  last_updated_ms: number | null;
+  health: TableHealth | null;
+  error: string | null;
 }

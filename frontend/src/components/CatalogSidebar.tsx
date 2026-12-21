@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
+  ClipboardCheck,
   Database,
   PanelLeftClose,
   RefreshCw,
@@ -25,6 +26,8 @@ interface CatalogSidebarProps {
   onRefresh: () => void;
   onCatalogChange: (catalogId: string) => void;
   onManageCatalogs: () => void;
+  onInspectCatalog: () => void;
+  inspecting: boolean;
 }
 
 function sameTable(left: TableRef | null, right: TableRef): boolean {
@@ -43,6 +46,8 @@ export function CatalogSidebar({
   onRefresh,
   onCatalogChange,
   onManageCatalogs,
+  onInspectCatalog,
+  inspecting,
 }: CatalogSidebarProps) {
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -119,6 +124,11 @@ export function CatalogSidebar({
             <RefreshCw size={15} className={refreshing ? "spin" : ""} />
           </button>
         </div>
+
+        <button className="sidebar__inspection" aria-current={inspecting ? "page" : undefined}
+          onClick={onInspectCatalog}>
+          <ClipboardCheck size={16} aria-hidden="true" /> Catalog inspection
+        </button>
 
         <div className="sidebar__search">
           <Search size={15} />

@@ -24,9 +24,12 @@ from icevue.models import (
     CatalogInput,
     CatalogTestResult,
     CatalogView,
+    MetadataChanges,
     SmallFileSort,
     SmallFilesPage,
     SnapshotChangesPage,
+    TableHealth,
+    TableInspection,
 )
 
 
@@ -34,6 +37,8 @@ class CatalogService(Protocol):
     def tree(self): ...
 
     def table(self, namespace: str, name: str): ...
+
+    def metadata_changes(self, namespace: str, name: str, version_id: str) -> MetadataChanges: ...
 
     def partitions(
         self,
@@ -46,6 +51,10 @@ class CatalogService(Protocol):
 
     def file_sizes(self, namespace: str, name: str): ...
 
+    def table_health(self, namespace: str, name: str, snapshot_id: int) -> TableHealth: ...
+
+    def inspect_table(self, namespace: str, name: str) -> TableInspection: ...
+
     def small_files(
         self, namespace: str, name: str, snapshot_id: int, threshold: int, sort: SmallFileSort,
         page: int, page_size: int, partition: int | None,
@@ -54,6 +63,7 @@ class CatalogService(Protocol):
     def snapshot_changes(
         self, namespace: str, name: str, snapshot_id: int,
         page: int, page_size: int, partition: int | None,
+        base_snapshot_id: int | None = None,
     ) -> SnapshotChangesPage: ...
 
 

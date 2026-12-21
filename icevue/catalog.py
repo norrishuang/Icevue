@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from enum import Enum
+from hashlib import sha256
 from typing import Any
 from uuid import UUID
 
@@ -21,8 +22,13 @@ from pyiceberg.exceptions import (
     RESTError,
 )
 from pyiceberg.manifest import DataFileContent, ManifestFile
+from pyiceberg.partitioning import PartitionSpec as IcebergPartitionSpec
+from pyiceberg.schema import Schema
+from pyiceberg.serializers import FromInputFile
 from pyiceberg.table import Table
+from pyiceberg.table.metadata import TableMetadata
 from pyiceberg.table.snapshots import Snapshot
+from pyiceberg.table.sorting import SortOrder as IcebergSortOrder
 from pyiceberg.types import ListType, MapType, NestedField, StructType
 from pyiceberg.utils.concurrent import ExecutorFactory
 
@@ -30,6 +36,8 @@ from icevue.config import Settings
 from icevue.errors import (
     CatalogConfigurationError,
     CatalogConnectionError,
+    MetadataComparisonError,
+    MetadataVersionNotFoundError,
     SmallFilesNotFoundError,
     TableNotFoundError,
 )
@@ -38,6 +46,9 @@ from icevue.models import (
     CatalogStatus,
     CatalogTree,
     FileSizeDistribution,
+    MetadataChanges,
+    MetadataConfiguration,
+    MetadataVersion,
     NamespaceNode,
     PartitionField,
     PartitionPage,
@@ -52,6 +63,8 @@ from icevue.models import (
     SortField,
     SortOrder,
     TableDetail,
+    TableHealth,
+    TableInspection,
     TableRef,
 )
 from icevue.partition_values import PartitionKey, PartitionLabels
@@ -142,6 +155,86 @@ def _schema_field(field: NestedField) -> SchemaField:
             _schema_field(field_type.value_field),
         ]
     return result
+
+
+def _schema_version(schema: Schema, current_id: int) -> SchemaVersion:
+    return SchemaVersion(
+        schema_id=schema.schema_id,
+        current=schema.schema_id == current_id,
+        fields=[_schema_field(field) for field in schema.fields],
+    )
+
+
+def _partition_spec(
+    spec: IcebergPartitionSpec, current_id: int, field_names: dict[int, str]
+) -> PartitionSpec:
+    return PartitionSpec(
+        spec_id=spec.spec_id,
+        current=spec.spec_id == current_id,
+        fields=[
+            PartitionField(
+                field_id=field.field_id,
+                source_id=field.source_id,
+                name=field.name,
+                transform=str(field.transform),
+                source_column=field_names.get(field.source_id),
+            )
+            for field in spec.fields
+        ],
+    )
+
+
+def _sort_order(
+    order: IcebergSortOrder, current_id: int, field_names: dict[int, str]
+) -> SortOrder:
+    return SortOrder(
+        order_id=order.order_id,
+        current=order.order_id == current_id,
+        fields=[
+            SortField(
+                source_id=field.source_id,
+                transform=str(field.transform),
+                direction=_safe_string(field.direction),
+                null_order=_safe_string(field.null_order),
+                source_column=field_names.get(field.source_id),
+            )
+            for field in order.fields
+        ],
+    )
+
+
+def _metadata_versions(table: Table) -> list[tuple[MetadataVersion, str]]:
+    metadata = table.metadata
+    current = table.metadata_location
+    locations = {entry.metadata_file: entry.timestamp_ms for entry in metadata.metadata_log}
+    if current:
+        locations.pop(current, None)
+        locations[current] = metadata.last_updated_ms
+    return [
+        (MetadataVersion(
+            id=sha256(location.encode("utf-8")).hexdigest(),
+            timestamp_ms=timestamp,
+            current=location == current,
+        ), location)
+        for location, timestamp in locations.items()
+    ]
+
+
+def _metadata_configuration(metadata: TableMetadata) -> MetadataConfiguration:
+    schema_id = metadata.current_schema_id
+    spec_id = metadata.default_spec_id
+    order_id = metadata.default_sort_order_id
+    schema = metadata.schema_by_id(schema_id)
+    field_names = {field.field_id: field.name for field in schema.fields} if schema else {}
+    spec = next((item for item in metadata.partition_specs if item.spec_id == spec_id), None)
+    order = next((item for item in metadata.sort_orders if item.order_id == order_id), None)
+    return MetadataConfiguration(
+        format_version=metadata.format_version,
+        schema_version=_schema_version(schema, schema_id) if schema is not None else None,
+        partition_spec=_partition_spec(spec, spec_id, field_names) if spec is not None else None,
+        sort_order=_sort_order(order, order_id, field_names) if order is not None else None,
+        properties=dict(metadata.properties),
+    )
 
 
 class IcebergCatalogService:
@@ -340,47 +433,14 @@ class IcebergCatalogService:
         field_names = {field.field_id: field.name for field in current_schema.fields}
 
         schemas = [
-            SchemaVersion(
-                schema_id=schema.schema_id,
-                current=schema.schema_id == metadata.current_schema_id,
-                fields=[_schema_field(field) for field in schema.fields],
-            )
-            for schema in metadata.schemas
+            _schema_version(schema, metadata.current_schema_id) for schema in metadata.schemas
         ]
-
         specs = [
-            PartitionSpec(
-                spec_id=spec.spec_id,
-                current=spec.spec_id == metadata.default_spec_id,
-                fields=[
-                    PartitionField(
-                        field_id=field.field_id,
-                        source_id=field.source_id,
-                        name=field.name,
-                        transform=str(field.transform),
-                        source_column=field_names.get(field.source_id),
-                    )
-                    for field in spec.fields
-                ],
-            )
+            _partition_spec(spec, metadata.default_spec_id, field_names)
             for spec in metadata.partition_specs
         ]
-
         sort_orders = [
-            SortOrder(
-                order_id=order.order_id,
-                current=order.order_id == metadata.default_sort_order_id,
-                fields=[
-                    SortField(
-                        source_id=field.source_id,
-                        transform=str(field.transform),
-                        direction=_safe_string(field.direction),
-                        null_order=_safe_string(field.null_order),
-                        source_column=field_names.get(field.source_id),
-                    )
-                    for field in order.fields
-                ],
-            )
+            _sort_order(order, metadata.default_sort_order_id, field_names)
             for order in metadata.sort_orders
         ]
 
@@ -438,14 +498,52 @@ class IcebergCatalogService:
             ],
             properties={str(key): str(value) for key, value in metadata.properties.items()},
             refs=refs,
+            metadata_versions=[version for version, _ in _metadata_versions(table)],
         )
+
+    def metadata_changes(self, namespace: str, name: str, version_id: str) -> MetadataChanges:
+        table = self._load_table(namespace, name)
+        versions = _metadata_versions(table)
+        for index, (version, location) in enumerate(versions):
+            if version.id != version_id:
+                continue
+            if index == 0:
+                raise MetadataComparisonError("No earlier retained metadata version is available")
+            before, before_location = versions[index - 1]
+            return MetadataChanges(
+                before_version=before,
+                after_version=version,
+                before=self._historical_metadata(table, before_location),
+                after=(
+                    _metadata_configuration(table.metadata) if version.current
+                    else self._historical_metadata(table, location)
+                ),
+            )
+        raise MetadataVersionNotFoundError("Metadata version is no longer retained")
+
+    def _historical_metadata(self, table: Table, location: str) -> MetadataConfiguration:
+        try:
+            metadata = FromInputFile.table_metadata(table.io.new_input(location))
+        except Exception as exc:
+            raise CatalogConnectionError(
+                "Unable to read the retained Iceberg metadata file"
+            ) from exc
+        if (
+            "table_uuid" in metadata.model_fields_set
+            and "table_uuid" in table.metadata.model_fields_set
+            and metadata.table_uuid != table.metadata.table_uuid
+        ):
+            raise MetadataComparisonError("The historical metadata belongs to a different table")
+        return _metadata_configuration(metadata)
 
     def snapshot_changes(
         self, namespace: str, name: str, snapshot_id: int,
         page: int, page_size: int, partition: int | None,
+        base_snapshot_id: int | None = None,
     ) -> SnapshotChangesPage:
         table = self._load_table(namespace, name)
-        return self._snapshot_changes.compare(table, snapshot_id).page(page, page_size, partition)
+        changes = self._snapshot_changes.compare(table, snapshot_id, base_snapshot_id)
+        return changes.page(page, page_size, partition)
 
     def partitions(
         self,
@@ -503,12 +601,31 @@ class IcebergCatalogService:
         self, namespace: str, name: str, snapshot_id: int, threshold: int, sort: SmallFileSort,
         page: int, page_size: int, partition: int | None,
     ) -> SmallFilesPage:
+        index = self._retained_file_size_index(namespace, name, snapshot_id)
+        return index.page(threshold, sort, page, page_size, partition)
+
+    def table_health(self, namespace: str, name: str, snapshot_id: int) -> TableHealth:
+        return self._retained_file_size_index(namespace, name, snapshot_id).health()
+
+    def inspect_table(self, namespace: str, name: str) -> TableInspection:
+        table = self._load_table(namespace, name)
+        result = TableInspection(last_updated_ms=table.metadata.last_updated_ms)
+        snapshot = table.metadata.current_snapshot()
+        if snapshot is not None:
+            try:
+                result.health = self._file_size_index(table, snapshot).health()
+            except CatalogConnectionError as exc:
+                result.error = str(exc)
+        return result
+
+    def _retained_file_size_index(
+        self, namespace: str, name: str, snapshot_id: int
+    ) -> FileSizeIndex:
         table = self._load_table(namespace, name)
         snapshot = table.snapshot_by_id(snapshot_id)
         if snapshot is None:
             raise SmallFilesNotFoundError(f"Snapshot {snapshot_id} is no longer retained")
-        index = self._file_size_index(table, snapshot)
-        return index.page(threshold, sort, page, page_size, partition)
+        return self._file_size_index(table, snapshot)
 
     def _file_size_index(self, table: Table, snapshot: Snapshot) -> FileSizeIndex:
         key = table.metadata.table_uuid, snapshot.snapshot_id, snapshot.manifest_list

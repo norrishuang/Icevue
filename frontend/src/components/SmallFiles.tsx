@@ -9,16 +9,18 @@ const MIB = 1024 * 1024;
 const THRESHOLDS = [8, 32, 64, 128].map((value) => value * MIB);
 const share = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 1 });
 
-export function SmallFiles({ catalogId, table, snapshotId }: {
+export function SmallFiles({ catalogId, table, snapshotId, initialPartition = null, initialThreshold = 32 * MIB }: {
   catalogId: string;
   table: TableRef;
   snapshotId: string;
+  initialPartition?: number | null;
+  initialThreshold?: number;
 }) {
-  const [threshold, setThreshold] = useState(32 * MIB);
+  const [threshold, setThreshold] = useState(initialThreshold);
   const [sort, setSort] = useState<SmallFileSort>("count");
   const [partitionPage, setPartitionPage] = useState(1);
   const [filePage, setFilePage] = useState(1);
-  const [partition, setPartition] = useState<number | null>(null);
+  const [partition, setPartition] = useState<number | null>(initialPartition);
   const [data, setData] = useState<SmallFilesPage | null>(null);
   const [error, setError] = useState<{ message: string; retryable: boolean } | null>(null);
   const [retry, setRetry] = useState(0);

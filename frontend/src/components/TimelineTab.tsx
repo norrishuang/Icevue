@@ -4,6 +4,7 @@ import { formatDate } from "../format";
 import { parentSnapshotId, snapshotId } from "../snapshots";
 import type { SchemaVersionPair, SnapshotInfo, TableDetail } from "../types";
 import { EmptyState, Pagination } from "./Common";
+import { MetadataHistory } from "./MetadataHistory";
 import { SnapshotReferences } from "./SnapshotReferences";
 
 interface TimelineEvent {
@@ -60,9 +61,10 @@ function tableTimeline(table: TableDetail, snapshots: Map<string, SnapshotInfo>)
 
 const PAGE_SIZE = 20;
 
-type HistoryFilter = "all" | "switches" | "creation";
+type HistoryFilter = "all" | "switches" | "creation" | "metadata";
 
-export function TimelineTab({ table, onOpenSnapshot, onOpenSchema, onCompareSchemas }: {
+export function TimelineTab({ catalogId, table, onOpenSnapshot, onOpenSchema, onCompareSchemas }: {
+  catalogId: string;
   table: TableDetail;
   onOpenSnapshot: (id: string) => void;
   onOpenSchema: (id: number) => void;
@@ -93,16 +95,17 @@ export function TimelineTab({ table, onOpenSnapshot, onOpenSchema, onCompareSche
             setFilter(event.target.value as HistoryFilter);
             setPage(1);
           }}>
-            <option value="all">All events</option>
+            <option value="all">All snapshot events</option>
             <option value="switches">Current snapshot changes</option>
             <option value="creation">Snapshot creation</option>
+            <option value="metadata">Metadata commits</option>
           </select>
         </label>
       </div>
-      {!canShowLog && visible.length > 0 && (
+      {filter !== "metadata" && !canShowLog && visible.length > 0 && (
         <p className="muted timeline-note">Current-snapshot history is unavailable for this table.</p>
       )}
-      {visible.length === 0 ? (
+      {filter === "metadata" ? <MetadataHistory catalogId={catalogId} table={table} /> : visible.length === 0 ? (
         <EmptyState
           icon={<History size={25} />}
           title={filter === "switches" ? "No current snapshot history" : "No snapshot events"}
