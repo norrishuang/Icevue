@@ -155,6 +155,14 @@ See [Deployment](docs/DEPLOYMENT.md) for authentication examples and
 production guidance. See [Architecture](docs/ARCHITECTURE.md) for the API,
 security boundary, and metadata behavior.
 
+## Documentation
+
+- [Product guide](docs/PRODUCT_GUIDE.md) for features and common workflows
+- [Deployment](docs/DEPLOYMENT.md) for installation and Catalog setup
+- [Architecture](docs/ARCHITECTURE.md) for the API and metadata behavior
+
+Browse the [documentation index](docs/README.md).
+
 ## Contributing
 
 Bug reports, pull requests, documentation improvements, Catalog compatibility
