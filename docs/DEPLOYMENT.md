@@ -19,13 +19,28 @@ docker run --rm -v icevue_icevue-config:/config alpine \
   tar -czf /config/icevue-config-backup.tar.gz -C /config catalogs.yaml
 ```
 
+## Prebuilt image
+
+Each GitHub Release publishes a multi-architecture image (`linux/amd64`,
+`linux/arm64`) to GitHub Container Registry:
+
+```bash
+docker pull ghcr.io/norrishuang/icevue:0.1.1
+docker run --rm -p 8000:8000 \
+  -v icevue-config:/app/config \
+  ghcr.io/norrishuang/icevue:0.1.1
+```
+
+Tags follow the release version (`0.1.1`), the minor line (`0.1`) and
+`latest`.
+
 ## Docker
 
 ```bash
-docker build -t icevue:0.1.0 .
+docker build -t icevue:0.1.1 .
 docker run --rm -p 8000:8000 \
   -v icevue-config:/app/config \
-  icevue:0.1.0
+  icevue:0.1.1
 ```
 
 On Linux, use a reachable DNS name or add
@@ -44,7 +59,7 @@ docker run --rm -p 8000:8000 \
   --user "$(id -u):$(id -g)" \
   -e ICEVUE_CATALOG_CONFIG=/app/config/catalogs.yaml \
   -v "$PWD/config:/app/config" \
-  icevue:0.1.0
+  icevue:0.1.1
 ```
 
 ## Authentication
