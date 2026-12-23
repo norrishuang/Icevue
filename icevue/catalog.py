@@ -33,6 +33,7 @@ from pyiceberg.types import ListType, MapType, NestedField, StructType
 from pyiceberg.utils.concurrent import ExecutorFactory
 
 from icevue.config import Settings
+from icevue.connection_errors import describe_catalog_error
 from icevue.errors import (
     CatalogConfigurationError,
     CatalogConnectionError,
@@ -252,7 +253,16 @@ class IcebergCatalogService:
             max_entries=4, max_weight=100_000, weight=lambda index: index.file_count
         )
         self.display_name = display_name or settings.catalog_name
-        self.catalog = load_catalog(settings.catalog_name, **properties)
+        self._properties = properties
+        try:
+            self.catalog = load_catalog(settings.catalog_name, **properties)
+        except Exception as exc:
+            logger.warning(
+                "Could not initialize Iceberg catalog %s: %s",
+                settings.catalog_name,
+                type(exc).__name__,
+            )
+            raise CatalogConnectionError(describe_catalog_error(exc, properties)) from exc
         self.signing_name = str(properties.get("rest.signing-name", "")).lower()
         self.supports_nested_namespaces = (
             self.signing_name not in _FLAT_NAMESPACE_SIGNING_NAMES
@@ -403,8 +413,14 @@ class IcebergCatalogService:
                         ],
                     )
                 )
+        except CatalogConnectionError:
+            raise
         except Exception as exc:
-            raise CatalogConnectionError(f"Unable to list the Iceberg catalog: {exc}") from exc
+            raise CatalogConnectionError(
+                describe_catalog_error(
+                    exc, getattr(self, "_properties", {}), "list the Iceberg catalog"
+                )
+            ) from exc
 
         return CatalogTree(
             catalog=CatalogStatus(

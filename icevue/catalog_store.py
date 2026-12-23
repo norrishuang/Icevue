@@ -15,8 +15,9 @@ from pydantic import ValidationError
 
 from icevue.catalog import IcebergCatalogService
 from icevue.config import Settings
+from icevue.connection_errors import describe_catalog_error
 from icevue.demo import DemoCatalogService
-from icevue.errors import CatalogConfigurationError
+from icevue.errors import CatalogConfigurationError, CatalogConnectionError
 from icevue.models import (
     CatalogCollection,
     CatalogDefinition,
@@ -280,8 +281,26 @@ class CatalogStore:
                 raw["token"] = existing.token
             if value.credential is None and not value.clear_credential:
                 raw["credential"] = existing.credential
-        catalog = CatalogDefinition.model_validate(raw)
-        tree = self._build_service(catalog).tree()
+        try:
+            catalog = CatalogDefinition.model_validate(raw)
+        except ValidationError as exc:
+            problems = "; ".join(
+                f"{'.'.join(str(part) for part in error['loc']) or 'catalog'}: {error['msg']}"
+                for error in exc.errors()
+            )
+            raise CatalogConfigurationError(f"Invalid catalog configuration: {problems}") from exc
+        try:
+            tree = self._build_service(catalog).tree()
+        except (CatalogConfigurationError, CatalogConnectionError):
+            raise
+        except Exception as exc:
+            properties = {
+                **catalog.properties,
+                "uri": catalog.uri,
+                "token": catalog.token,
+                "credential": catalog.credential,
+            }
+            raise CatalogConnectionError(describe_catalog_error(exc, properties)) from exc
         return CatalogTestResult(
             connected=True,
             message=f"Connected to {catalog.name}",

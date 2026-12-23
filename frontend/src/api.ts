@@ -32,21 +32,45 @@ interface RequestOptions {
   body?: unknown;
 }
 
+function errorDetail(detail: unknown): string | null {
+  if (typeof detail === "string" && detail.trim()) return detail;
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((item) => (item && typeof item === "object" && "msg" in item ? String(item.msg) : null))
+      .filter((item): item is string => Boolean(item));
+    if (messages.length) return messages.join("; ");
+  }
+  return null;
+}
+
+function statusFallback(status: number): string {
+  if (status >= 500) {
+    return `The Icevue server could not complete the request (HTTP ${status}). Check the server logs for details.`;
+  }
+  return `Request failed with status ${status}`;
+}
+
 async function request<T>(url: string, options: RequestOptions = {}): Promise<T> {
-  const response = await fetch(url, {
-    signal: options.signal,
-    method: options.method ?? "GET",
-    headers: {
-      Accept: "application/json",
-      ...(options.body === undefined ? {} : { "Content-Type": "application/json" }),
-    },
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
-  });
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      signal: options.signal,
+      method: options.method ?? "GET",
+      headers: {
+        Accept: "application/json",
+        ...(options.body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    throw new ApiError("Unable to reach the Icevue server. Check that it is running.", 0);
+  }
   if (!response.ok) {
-    let message = `Request failed with status ${response.status}`;
+    let message = statusFallback(response.status);
     try {
-      const body = (await response.json()) as { detail?: string };
-      message = body.detail ?? message;
+      const body = (await response.json()) as { detail?: unknown };
+      message = errorDetail(body.detail) ?? message;
     } catch {
       // Keep the status-based fallback for non-JSON errors.
     }
@@ -89,6 +113,7 @@ export function deleteCatalog(id: string): Promise<void> {
 export function testCatalog(
   value: CatalogInput,
   existingId?: string,
+  signal?: AbortSignal,
 ): Promise<CatalogTestResult> {
   const query = existingId
     ? `?existing_id=${encodeURIComponent(existingId)}`
@@ -96,6 +121,7 @@ export function testCatalog(
   return request<CatalogTestResult>(`/api/v1/catalogs/test${query}`, {
     method: "POST",
     body: value,
+    signal,
   });
 }
 
