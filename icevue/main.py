@@ -1,6 +1,6 @@
 """FastAPI entry point for Icevue."""
 
-from asyncio import Semaphore
+from asyncio import Semaphore, wait_for
 from pathlib import Path
 from typing import Annotated
 
@@ -40,6 +40,8 @@ from icevue.models import (
     TableInspection,
 )
 from icevue.small_files import DEFAULT_SMALL_FILE_THRESHOLD
+
+CATALOG_TEST_TIMEOUT_SECONDS = 30.0
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -136,11 +138,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def test_catalog(
         value: CatalogInput,
         existing_id: Annotated[str | None, Query(max_length=64)] = None,
-    ) -> CatalogTestResult:
+    ) -> CatalogTestResult | JSONResponse:
         try:
-            return store.test(value, existing_id)
+            return await wait_for(
+                run_in_threadpool(store.test, value, existing_id),
+                timeout=CATALOG_TEST_TIMEOUT_SECONDS,
+            )
         except KeyError as exc:
             raise not_found(str(exc.args[0])) from exc
+        except TimeoutError:
+            return JSONResponse(
+                status_code=504,
+                content={
+                    "detail": (
+                        "Connection test timed out after "
+                        f"{CATALOG_TEST_TIMEOUT_SECONDS:g} seconds. Check the endpoint URL "
+                        "and network access from the Icevue server."
+                    ),
+                    "code": "timeout",
+                },
+            )
 
     @app.get("/api/v1/catalog", response_model=CatalogTree)
     async def catalog_tree(

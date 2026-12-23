@@ -698,3 +698,145 @@ def test_table_snapshots_are_sorted_newest_first_without_mutating_metadata() -> 
     assert [entry.timestamp_ms for entry in detail.snapshot_log] == [1000, 1500, 1500, 3000]
     assert detail.refs["large-id"]["snapshot-id"] == exact_id
     assert detail.refs["large-id"]["snapshot_id_text"] == str(exact_id)
+
+
+def catalog_test_app(directory: str) -> FastAPI:
+    settings = replace(
+        get_settings(),
+        demo_mode=True,
+        catalog_uri=None,
+        catalog_config_file=Path(directory) / "catalogs.yaml",
+    )
+    return create_app(settings)
+
+
+S3_TABLES_CATALOG = {
+    "id": "s3tables",
+    "name": "S3 Tables",
+    "type": "rest",
+    "uri": "https://s3tables.us-east-1.amazonaws.com/iceberg",
+    "warehouse": "arn:aws:s3tables:us-east-1:123456789012:bucket/analytics",
+    "token": "super-secret-token",
+    "properties": {},
+}
+
+
+def test_catalog_connection_test_reports_missing_s3_tables_sigv4(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pyiceberg.exceptions import ForbiddenError
+
+    def forbidden(name: str, **properties: Any) -> None:
+        raise ForbiddenError(
+            f"RESTError 403: Missing Authentication Token for {properties['token']}"
+        )
+
+    monkeypatch.setattr("icevue.catalog.load_catalog", forbidden)
+    with TemporaryDirectory() as directory:
+        response = send(
+            catalog_test_app(directory), "POST", "/api/v1/catalogs/test", json=S3_TABLES_CATALOG
+        )
+
+    assert response.status_code == 502
+    body = response.json()
+    assert body["code"] == "catalog"
+    detail = body["detail"]
+    assert "HTTP 403" in detail
+    assert "Amazon S3 Tables requires SigV4" in detail
+    assert '"rest.sigv4-enabled": "true"' in detail
+    assert '"rest.signing-name": "s3tables"' in detail
+    assert '"rest.signing-region": "us-east-1"' in detail
+    assert "super-secret-token" not in detail
+
+
+def test_catalog_connection_test_forbidden_with_sigv4_points_at_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pyiceberg.exceptions import ForbiddenError
+
+    def forbidden(name: str, **properties: Any) -> None:
+        raise ForbiddenError("RESTError 403: AccessDenied")
+
+    monkeypatch.setattr("icevue.catalog.load_catalog", forbidden)
+    catalog = {
+        **S3_TABLES_CATALOG,
+        "properties": {
+            "rest.sigv4-enabled": "true",
+            "rest.signing-name": "s3tables",
+            "rest.signing-region": "us-east-1",
+        },
+    }
+    with TemporaryDirectory() as directory:
+        response = send(catalog_test_app(directory), "POST", "/api/v1/catalogs/test", json=catalog)
+
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert "requires SigV4" not in detail
+    assert "AWS credentials" in detail
+
+
+def test_catalog_connection_test_reports_unreachable_endpoint() -> None:
+    catalog = {
+        "id": "offline",
+        "name": "Offline",
+        "type": "rest",
+        "uri": "http://127.0.0.1:9/catalog",
+        "properties": {},
+    }
+    with TemporaryDirectory() as directory:
+        response = send(catalog_test_app(directory), "POST", "/api/v1/catalogs/test", json=catalog)
+
+    assert response.status_code == 502
+    assert "Could not reach http://127.0.0.1:9/catalog" in response.json()["detail"]
+
+
+def test_catalog_connection_test_converts_unexpected_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(name: str, **properties: Any) -> None:
+        raise ValueError("unexpected token=abc123 in response")
+
+    monkeypatch.setattr("icevue.catalog.load_catalog", broken)
+    catalog = {**S3_TABLES_CATALOG, "uri": "http://catalog.example", "token": None}
+    with TemporaryDirectory() as directory:
+        response = send(catalog_test_app(directory), "POST", "/api/v1/catalogs/test", json=catalog)
+
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail.startswith("Unable to connect to the Iceberg catalog.")
+    assert "ValueError" in detail
+    assert "abc123" not in detail
+
+
+def test_catalog_connection_test_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    from icevue.catalog_store import CatalogStore
+
+    monkeypatch.setattr("icevue.main.CATALOG_TEST_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(CatalogStore, "test", lambda self, value, existing_id=None: time.sleep(0.5))
+    with TemporaryDirectory() as directory:
+        response = send(
+            catalog_test_app(directory), "POST", "/api/v1/catalogs/test", json=S3_TABLES_CATALOG
+        )
+
+    assert response.status_code == 504
+    assert response.json()["code"] == "timeout"
+    assert "timed out" in response.json()["detail"]
+
+
+def test_sigv4_hint_flags_mismatched_region() -> None:
+    from icevue.connection_errors import sigv4_hint
+
+    assert sigv4_hint({"uri": "http://catalog.example"}) is None
+    assert "us-east-1" in (
+        sigv4_hint(
+            {
+                "uri": "https://glue.us-east-1.amazonaws.com/iceberg",
+                "rest.sigv4-enabled": "true",
+                "rest.signing-name": "glue",
+                "rest.signing-region": "us-west-2",
+            }
+        )
+        or ""
+    )

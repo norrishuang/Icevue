@@ -862,6 +862,62 @@ async function verifyCrossCatalogComparison(page, label) {
   }
 }
 
+async function verifyCatalogTestFeedback() {
+  // Failed requests log network errors to the console, so use an isolated page.
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  try {
+    await page.goto(baseUrl, { waitUntil: "networkidle" });
+    await page.getByTitle("Catalog settings").click();
+    await page.getByRole("dialog", { name: "Catalog connections" }).waitFor();
+    await page.getByTitle("Add catalog").click();
+    await page.getByLabel("Catalog ID").fill("e2e-s3tables");
+    await page.getByLabel("Display name").fill("E2E S3 Tables");
+    await page.getByRole("button", { name: "REST", exact: true }).click();
+    await page.getByLabel("REST Catalog URI").fill("https://s3tables.us-east-1.amazonaws.com/iceberg");
+
+    const detail =
+      "Unable to connect to the Iceberg catalog. The catalog rejected the request (HTTP 403). " +
+      "Amazon S3 Tables requires SigV4-signed requests.";
+    let release;
+    const released = new Promise((resolve) => { release = resolve; });
+    await page.route("**/api/v1/catalogs/test**", async (route) => {
+      await released;
+      await route.fulfill({
+        status: 502,
+        contentType: "application/json",
+        body: JSON.stringify({ detail, code: "catalog" }),
+      });
+    });
+    await page.getByRole("button", { name: "Test connection" }).click();
+    const pending = page.getByRole("button", { name: "Testing…" });
+    await pending.waitFor();
+    assert(await pending.isDisabled(), "Test button should be disabled while testing");
+    assert(await page.getByRole("button", { name: "Save" }).isDisabled(),
+      "Save should be disabled while testing");
+    release();
+    const alert = page.getByRole("alert");
+    await alert.waitFor();
+    const text = await alert.innerText();
+    assert(text.startsWith("Connection test failed."), `Unexpected failure text: ${text}`);
+    assert(text.includes("requires SigV4"), "Upstream catalog error should be visible");
+    assert(await page.getByRole("button", { name: "Test connection" }).isEnabled(),
+      "Test button should re-enable after a failure");
+
+    await page.unroute("**/api/v1/catalogs/test**");
+    await page.route("**/api/v1/catalogs/test**", (route) =>
+      route.fulfill({ status: 500, contentType: "text/plain", body: "Internal Server Error" }));
+    await page.getByRole("button", { name: "Test connection" }).click();
+    await page.getByText("could not complete the request (HTTP 500)", { exact: false }).waitFor();
+
+    await page.unroute("**/api/v1/catalogs/test**");
+    await page.route("**/api/v1/catalogs/test**", (route) => route.abort("connectionrefused"));
+    await page.getByRole("button", { name: "Test connection" }).click();
+    await page.getByText("Unable to reach the Icevue server", { exact: false }).waitFor();
+  } finally {
+    await page.close();
+  }
+}
+
 try {
   const desktop = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   desktop.on("console", (message) => {
@@ -881,6 +937,8 @@ try {
       fullPage: false,
     });
   }
+
+  await verifyCatalogTestFeedback();
 
   await desktop.getByTitle("Catalog settings").click();
   await desktop.getByRole("dialog", { name: "Catalog connections" }).waitFor();

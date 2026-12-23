@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
   Database,
   KeyRound,
+  LoaderCircle,
   Plus,
   Save,
   Server,
@@ -22,6 +23,9 @@ import type {
   CatalogConfig,
   CatalogInput,
 } from "../types";
+
+// Slightly longer than the server-side limit so its explanatory error wins.
+const TEST_TIMEOUT_MS = 35_000;
 
 interface CatalogManagerProps {
   open: boolean;
@@ -99,9 +103,21 @@ export function CatalogManager({
   const [creating, setCreating] = useState(false);
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [busy, setBusy] = useState(false);
+  const [testing, setTesting] = useState(false);
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(
     null,
   );
+  const testController = useRef<AbortController | null>(null);
+  const messageRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (message) messageRef.current?.scrollIntoView({ block: "nearest" });
+  }, [message]);
+
+  useEffect(() => {
+    if (!open) cancelTest();
+    return cancelTest;
+  }, [open]);
 
   const selected = useMemo(
     () => collection.catalogs.find((catalog) => catalog.id === selectedId) ?? null,
@@ -120,7 +136,16 @@ export function CatalogManager({
 
   if (!open) return null;
 
+  function cancelTest() {
+    if (!testController.current) return;
+    testController.current.abort();
+    testController.current = null;
+    setBusy(false);
+    setTesting(false);
+  }
+
   function selectCatalog(catalog: CatalogConfig) {
+    cancelTest();
     setCreating(false);
     setSelectedId(catalog.id);
     setDraft(toDraft(catalog));
@@ -128,6 +153,7 @@ export function CatalogManager({
   }
 
   function startCreate() {
+    cancelTest();
     setCreating(true);
     setSelectedId(null);
     setDraft(emptyDraft);
@@ -170,21 +196,45 @@ export function CatalogManager({
   }
 
   async function runTest() {
+    cancelTest();
+    const controller = new AbortController();
+    testController.current = controller;
+    let timedOut = false;
+    const timer = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, TEST_TIMEOUT_MS);
     setBusy(true);
+    setTesting(true);
     setMessage(null);
     try {
-      const result = await testCatalog(payload(), creating ? undefined : selectedId ?? undefined);
+      const result = await testCatalog(
+        payload(),
+        creating ? undefined : selectedId ?? undefined,
+        controller.signal,
+      );
+      if (testController.current !== controller) return;
+      const count = result.namespace_count;
       setMessage({
         type: "success",
-        text: `${result.message}. ${result.namespace_count} namespaces found.`,
+        text: `${result.message}. ${count} ${count === 1 ? "namespace" : "namespaces"} found.`,
       });
     } catch (error) {
-      setMessage({
-        type: "error",
-        text: error instanceof Error ? error.message : "Connection test failed",
-      });
+      // A newer test, a catalog switch or closing the dialog superseded this one.
+      if (!timedOut && controller.signal.aborted) return;
+      const detail = timedOut
+        ? `No response after ${TEST_TIMEOUT_MS / 1000} seconds. Check the endpoint URL and network access.`
+        : error instanceof Error && error.message
+          ? error.message
+          : "Unknown error";
+      setMessage({ type: "error", text: `Connection test failed. ${detail}` });
     } finally {
-      setBusy(false);
+      window.clearTimeout(timer);
+      if (testController.current === controller) {
+        testController.current = null;
+        setBusy(false);
+        setTesting(false);
+      }
     }
   }
 
@@ -450,16 +500,31 @@ export function CatalogManager({
             </label>
 
             {message && (
-              <div className={`form-message form-message--${message.type}`}>
+              <div
+                ref={messageRef}
+                className={`form-message form-message--${message.type}`}
+                role={message.type === "error" ? "alert" : "status"}
+                aria-live={message.type === "error" ? "assertive" : "polite"}
+              >
                 {message.type === "success" ? <CheckCircle2 size={15} /> : <AlertCircle size={15} />}
                 <span>{message.text}</span>
               </div>
             )}
 
             <footer className="catalog-form__actions">
-              <button className="button" type="button" onClick={() => void runTest()} disabled={busy}>
-                <TestTubeDiagonal size={15} />
-                Test connection
+              <button
+                className="button"
+                type="button"
+                onClick={() => void runTest()}
+                disabled={busy}
+                aria-busy={testing}
+              >
+                {testing ? (
+                  <LoaderCircle size={15} className="spin" aria-hidden="true" />
+                ) : (
+                  <TestTubeDiagonal size={15} />
+                )}
+                {testing ? "Testing…" : "Test connection"}
               </button>
               <button className="button button--primary" type="submit" disabled={busy}>
                 <Save size={15} />
